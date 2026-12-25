@@ -65,6 +65,8 @@ import com.example.data.SourceSyncEngine
 import com.example.data.UrlSecurity
 import com.example.ui.components.CinemaPosterImage
 import com.example.ui.components.CompactMovieGridCard
+import com.example.ui.components.EpisodeControlBar
+import com.example.ui.components.EpisodesGridCard
 import com.example.ui.components.HiddenStreamSniffer
 import com.example.ui.components.InlineMoviePlayerCard
 import com.example.ui.theme.AmberGold
@@ -126,6 +128,8 @@ fun StreamDetailScreen(
     var activeStreamIndex by remember { mutableIntStateOf(0) }
     var sniffCandidates by remember { mutableStateOf<List<String>>(emptyList()) }
     var selectedSeason by remember { mutableStateOf("Season 1") }
+    var stickyEpisodes by remember(initialPageUrl) { mutableStateOf<List<ResolvedEpisode>>(emptyList()) }
+    var activeEpisodeLabel by remember(initialPageUrl) { mutableStateOf("") }
     var isBookmarked by remember { mutableStateOf(false) }
     var resolveTrigger by remember { mutableIntStateOf(0) }
     var autoPlaySignal by remember { mutableIntStateOf(0) }
@@ -147,8 +151,12 @@ fun StreamDetailScreen(
         list.distinct()
     }
 
-    val seasons = remember(details) {
-        details?.episodes.orEmpty().map { it.seasonLabel }.distinct()
+    val displayEpisodes = remember(details, stickyEpisodes) {
+        if ((details?.episodes?.size ?: 0) >= stickyEpisodes.size) details?.episodes.orEmpty() else stickyEpisodes
+    }
+
+    val seasons = remember(displayEpisodes) {
+        displayEpisodes.map { it.seasonLabel }.distinct()
     }
 
     LaunchedEffect(seasons) {
@@ -179,6 +187,9 @@ fun StreamDetailScreen(
 
         val resolved = DirectStreamResolver.resolveWithAutoMirrorSearch(candidateUrls, activeTitle)
         details = resolved
+        if (resolved.episodes.size >= stickyEpisodes.size && resolved.episodes.isNotEmpty()) {
+            stickyEpisodes = resolved.episodes
+        }
         isResolving = false
 
         if (resolved.directStreams.isNotEmpty()) {
@@ -295,6 +306,23 @@ fun StreamDetailScreen(
                     },
                     onMessage = onMessage,
                 )
+            }
+
+            // 1b. Sleek Episode Control Bar (< Prev | Next >) directly below the player for Anime & Series
+            if (displayEpisodes.isNotEmpty()) {
+                item(key = "episode_control_bar") {
+                    EpisodeControlBar(
+                        episodes = displayEpisodes,
+                        activePageUrl = activePageUrl,
+                        activeEpisodeTitle = activeEpisodeLabel.ifBlank { cleanDisplayTitle },
+                        audioOptions = audioOptions,
+                        onSelectEpisode = { ep, epNum ->
+                            activeEpisodeLabel = if (ep.label.isNotBlank()) ep.label else "Episode $epNum"
+                            activeTitle = "${SourceSyncEngine.displayTitle(initialTitle)} • EP $epNum"
+                            activePageUrl = ep.pageUrl
+                        },
+                    )
+                }
             }
 
             // 2. Clean Dark Metadata Card (G.O.A.T reference layout — NO Servers Box!)
@@ -478,80 +506,21 @@ fun StreamDetailScreen(
                 }
             }
 
-            // 4. Episodes (for Anime & Web Series — tapping any episode directly plays it!)
-            val allEpisodes = details?.episodes.orEmpty()
-            if (allEpisodes.isNotEmpty()) {
+            // 4. Episodes 6-column Numbered Grid & List Card (matches user's Anime/Series screenshots!)
+            if (displayEpisodes.isNotEmpty()) {
                 item(key = "episodes") {
-                    val filteredEps = allEpisodes.filter { it.seasonLabel == selectedSeason }.ifEmpty { allEpisodes }
-                    val hasThumbs = filteredEps.any { it.thumbnailUrl.isNotBlank() }
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("Episodes", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                            Text("${filteredEps.size} episodes", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                        }
-                        if (seasons.size > 1) {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(seasons) { s ->
-                                    val active = s == selectedSeason
-                                    Surface(
-                                        color = if (active) CinemaCoral else ObsidianSurfaceContainer,
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable { selectedSeason = s },
-                                    ) {
-                                        Text(
-                                            text = s,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = TextPrimary,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        if (hasThumbs) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                filteredEps.take(24).forEach { ep ->
-                                    EpisodeCardRow(
-                                        episode = ep,
-                                        isActive = ep.pageUrl == activePageUrl,
-                                        sourcePageUrl = activePageUrl,
-                                        onClick = {
-                                            activeTitle = if (ep.label.contains("ep", true)) {
-                                                "${SourceSyncEngine.displayTitle(initialTitle)} • ${ep.label}"
-                                            } else initialTitle
-                                            activePageUrl = ep.pageUrl
-                                        },
-                                    )
-                                }
-                            }
-                        } else {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                filteredEps.forEach { ep ->
-                                    EpisodeChip(
-                                        episode = ep,
-                                        isActive = ep.pageUrl == activePageUrl,
-                                        onClick = {
-                                            activeTitle = if (ep.label.contains("ep", true)) {
-                                                "${SourceSyncEngine.displayTitle(initialTitle)} • ${ep.label}"
-                                            } else initialTitle
-                                            activePageUrl = ep.pageUrl
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    EpisodesGridCard(
+                        allEpisodes = displayEpisodes,
+                        seasons = seasons,
+                        selectedSeason = selectedSeason,
+                        activePageUrl = activePageUrl,
+                        onSelectSeason = { selectedSeason = it },
+                        onSelectEpisode = { ep, epNum ->
+                            activeEpisodeLabel = if (ep.label.isNotBlank()) ep.label else "Episode $epNum"
+                            activeTitle = "${SourceSyncEngine.displayTitle(initialTitle)} • EP $epNum"
+                            activePageUrl = ep.pageUrl
+                        },
+                    )
                 }
             }
 

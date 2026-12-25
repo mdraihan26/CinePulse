@@ -103,7 +103,9 @@ object UrlSecurity {
         "pushag",
         "pushwelcome",
         "adkeeper",
-        "banner",
+        "/banner",
+        "banner_ad",
+        "adbanner",
         "doublepimp",
         "adxpansion",
         "zeroredirect",
@@ -133,7 +135,7 @@ object UrlSecurity {
         "popunder.js",
         "antiadblock",
         "blockadblock",
-        "adblock",
+        "aliexpress",
     )
 
     private val EXTERNAL_SOCIAL_OR_JUNK_HOSTS = listOf(
@@ -296,8 +298,15 @@ object UrlSecurity {
             if (lower.contains("vast") || lower.contains("preroll")) return false
             return true
         }
-        // HLS playlist indicators in query params
-        if (lower.contains(".m3u8") || lower.contains("format=hls") || lower.contains("master.txt")) {
+        // HLS / DASH playlist indicators in path or query params
+        if (lower.contains(".m3u8") ||
+            lower.contains("format=hls") ||
+            lower.contains("master.txt") ||
+            lower.contains("playlist.m3u8") ||
+            lower.contains("/hls/") && !pathOnly.endsWith(".js") && !pathOnly.endsWith(".css") ||
+            lower.contains("/manifest.mpd") ||
+            lower.contains("mime=video")
+        ) {
             return true
         }
         return false
@@ -306,7 +315,7 @@ object UrlSecurity {
     fun detectStreamBadge(url: String): String {
         val lower = url.lowercase(Locale.ROOT)
         return when {
-            lower.contains(".m3u8") || lower.contains("hls") -> "HLS"
+            lower.contains(".m3u8") || lower.contains("hls") || lower.contains("master.txt") -> "HLS"
             lower.contains(".mpd") -> "DASH"
             lower.contains(".mkv") -> "MKV"
             lower.contains(".webm") -> "WEBM"
@@ -323,7 +332,11 @@ object UrlSecurity {
         val cleanBase = sourceUrl.trim().substringBefore('?').trimEnd('/')
         val encoded = Uri.encode(query.trim())
         val origin = extractOrigin(cleanBase).ifBlank { cleanBase }
-        return "$origin/?s=$encoded"
+        return if (origin.contains("yomi.", ignoreCase = true)) {
+            "$origin/browse?q=$encoded"
+        } else {
+            "$origin/?s=$encoded"
+        }
     }
 
     private val STREAM_TEXT_REGEX = Regex(
@@ -360,7 +373,8 @@ object UrlSecurity {
     )
 
     private val CATALOG_WEBSITE_HOSTS = listOf(
-        "moviebox01.",
+        "hdplay4u.",
+        "yomi.",
     )
 
     fun isCatalogWebsiteHost(url: String): Boolean {

@@ -42,8 +42,8 @@ interface SourceSiteDao {
     @Query("DELETE FROM source_sites WHERE id = :id")
     suspend fun deleteById(id: String)
 
-    @Query("DELETE FROM source_sites WHERE id != :keepId")
-    suspend fun deleteExcept(keepId: String)
+    @Query("DELETE FROM source_sites WHERE id NOT IN (:keepIds)")
+    suspend fun deleteExceptIds(keepIds: List<String>)
 
     @Query("SELECT COUNT(*) FROM source_sites")
     suspend fun count(): Int
@@ -93,8 +93,8 @@ interface MediaItemDao {
     @Query("DELETE FROM media_items WHERE sourceId = :sourceId AND isBookmarked = 0")
     suspend fun deleteUnbookmarkedForSource(sourceId: String)
 
-    @Query("DELETE FROM media_items WHERE sourceId != :keepId")
-    suspend fun deleteAllNotFromSource(keepId: String)
+    @Query("DELETE FROM media_items WHERE sourceId NOT IN (:keepIds)")
+    suspend fun deleteAllNotFromSources(keepIds: List<String>)
 
     @Query("SELECT * FROM media_items")
     suspend fun getAllSnapshot(): List<MediaItemEntity>

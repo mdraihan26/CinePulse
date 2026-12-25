@@ -188,7 +188,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(tab: MainTab) {
         _selectedTab.value = tab
-        if (tab == MainTab.ANIME && mediaItems.value.none { it.category.equals("Anime", true) }) {
+        if (tab == MainTab.ANIME && mediaItems.value.none {
+                it.sourceId == com.example.data.DefaultSources.PRIMARY_ANIME_SOURCE_ID || it.category.equals("Anime", true)
+            }
+        ) {
             refreshAnimeCatalog()
         }
     }
@@ -393,17 +396,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAnimeCatalog() {
         viewModelScope.launch {
-            val primary = repository.getSourceById(com.example.data.DefaultSources.PRIMARY_SOURCE_ID) ?: return@launch
-            val outcome = SourceSyncEngine.searchSource(primary, "anime")
-            val added = if (outcome.extractedItems.isNotEmpty()) {
-                repository.persistHarvestedItemsFromBrowser(primary.id, outcome.extractedItems)
-            } else {
-                repository.syncSourceById(primary.id)
-            }
-            val refreshed = repository.getSourceById(primary.id)
+            val animeSource = repository.getSourceById(com.example.data.DefaultSources.PRIMARY_ANIME_SOURCE_ID)
+                ?: return@launch
+            val added = repository.syncSourceById(animeSource.id)
+            val refreshed = repository.getSourceById(animeSource.id)
             if (added > 0) {
-                emitToast("Added $added new titles")
-            } else if (refreshed != null && refreshed.lastSyncStatus == SourceSiteEntity.SYNC_BROWSER_NEEDED) {
+                emitToast("Added $added new anime titles")
+            } else if (refreshed != null && (refreshed.lastSyncStatus == SourceSiteEntity.SYNC_BROWSER_NEEDED || refreshed.itemCount == 0)) {
                 enqueueSilentIndex(refreshed.id, refreshed.url, refreshed.name)
             }
         }
@@ -416,14 +415,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val newCount = repository.syncAllEnabledSources()
             _isSyncingAll.value = false
 
-            val primaryId = com.example.data.DefaultSources.PRIMARY_SOURCE_ID
-            val needsIndex = sources.value.filter {
-                it.isEnabled && it.id == primaryId &&
-                    (it.lastSyncStatus == SourceSiteEntity.SYNC_BROWSER_NEEDED || it.itemCount == 0)
-            }
+            val needsIndex = sources.value
+                .filter {
+                    it.isEnabled && (
+                        it.lastSyncStatus == SourceSiteEntity.SYNC_BROWSER_NEEDED || it.itemCount == 0
+                        )
+                }
+                .sortedByDescending { if (it.id == com.example.data.DefaultSources.PRIMARY_MOVIE_SOURCE_ID) 1 else 0 }
 
             if (!silent) {
-                needsIndex.take(1).forEach { src ->
+                needsIndex.take(2).forEach { src ->
                     enqueueSilentIndex(src.id, src.url, src.name)
                 }
                 emitToast(
@@ -431,8 +432,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     else "Catalog refreshed",
                 )
             } else if (!DeviceEnv.isEmulator()) {
-                needsIndex.firstOrNull()?.let { primarySrc ->
-                    enqueueSilentIndex(primarySrc.id, primarySrc.url, primarySrc.name)
+                // On real phones, immediately queue hidden JS indexing for any empty/JS-gated catalog (hdplay4u + yomi)
+                needsIndex.take(2).forEach { src ->
+                    enqueueSilentIndex(src.id, src.url, src.name)
                 }
             }
         }

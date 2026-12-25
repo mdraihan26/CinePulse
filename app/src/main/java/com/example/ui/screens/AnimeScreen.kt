@@ -77,12 +77,14 @@ fun AnimeScreen(
         mediaItems
             .filter {
                 !com.example.data.SourceSyncEngine.isPlatformLogoTitle(it.title) && (
-                    it.category.equals("Anime", true) ||
+                    it.sourceId == com.example.data.DefaultSources.PRIMARY_ANIME_SOURCE_ID ||
+                        it.category.equals("Anime", true) ||
                         it.title.contains("Anime", true)
                     )
             }
             .sortedWith(
-                compareByDescending<MediaItemEntity> { it.posterUrl.isNotBlank() }
+                compareByDescending<MediaItemEntity> { it.sourceId == com.example.data.DefaultSources.PRIMARY_ANIME_SOURCE_ID }
+                    .thenByDescending { it.posterUrl.isNotBlank() }
                     .thenByDescending { it.discoveredAt },
             )
     }

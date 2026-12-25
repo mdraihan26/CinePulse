@@ -40,6 +40,7 @@ private const val SILENT_HARVEST_JS = """
       '.movie-item', '.ml-item', '.flw-item', '.post', '.item', '.thumb',
       '.figure', '.poster', 'a[href*="/series/"]:has(img)',
       'a[href*="/epi/"]:has(img)', 'a[href*="/anime/"]:has(img)',
+      'a[href*="/watch/"]:has(img)',
       'a[href]:has(img)'
     ];
     function bestPoster(el, anchor) {

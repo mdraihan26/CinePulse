@@ -274,7 +274,7 @@ private fun CinePulseRoot(viewModel: MainViewModel) {
 
                             MainTab.ANIME -> AnimeScreen(
                                 mediaItems = mediaItems,
-                                isSyncing = isSyncingAll || hiddenIndexTask?.sourceId == com.example.data.DefaultSources.PRIMARY_SOURCE_ID,
+                                isSyncing = isSyncingAll || hiddenIndexTask?.sourceId == com.example.data.DefaultSources.PRIMARY_ANIME_SOURCE_ID,
                                 onRefreshAnime = viewModel::refreshAnimeCatalog,
                                 onOpenMedia = viewModel::openMediaItem,
                                 onToggleBookmark = viewModel::toggleBookmark,

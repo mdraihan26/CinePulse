@@ -20,21 +20,26 @@ class CinePulseRepository(
     val watchHistory: Flow<List<WatchHistoryEntity>> = historyDao.observeRecent()
 
     suspend fun ensureDefaultSourcesSeeded() {
-        val keepId = DefaultSources.PRIMARY_SOURCE_ID
-        val primary = DefaultSources.items.first()
-        val existing = sourceDao.getById(keepId)
-        if (existing == null || existing.url != primary.url || !existing.isEnabled) {
-            sourceDao.upsert(
-                primary.copy(
+        val keepIds = DefaultSources.keptSourceIds
+        val existingById = sourceDao.getAll().associateBy { it.id }
+        val toUpsert = DefaultSources.items.mapNotNull { def ->
+            val existing = existingById[def.id]
+            if (existing == null || existing.url != def.url || !existing.isEnabled) {
+                def.copy(
                     lastSyncedAt = existing?.lastSyncedAt ?: 0L,
                     lastSyncStatus = existing?.lastSyncStatus ?: SourceSiteEntity.SYNC_IDLE,
                     itemCount = existing?.itemCount ?: 0,
-                ),
-            )
+                )
+            } else {
+                null
+            }
+        }
+        if (toUpsert.isNotEmpty()) {
+            sourceDao.upsertAll(toUpsert)
         }
         // Unlink and purge all other sources & stale cached movie links immediately
-        sourceDao.deleteExcept(keepId)
-        mediaDao.deleteAllNotFromSource(keepId)
+        sourceDao.deleteExceptIds(keepIds)
+        mediaDao.deleteAllNotFromSources(keepIds)
         // Clean up any stale OTT logo/platform cards cached from older builds
         purgePlatformLogoRows()
     }
@@ -52,17 +57,18 @@ class CinePulseRepository(
     }
 
     suspend fun resetDefaultSources() {
-        val keepId = DefaultSources.PRIMARY_SOURCE_ID
-        val current = sourceDao.getById(keepId)
+        val keepIds = DefaultSources.keptSourceIds
+        val existingById = sourceDao.getAll().associateBy { it.id }
         val merged = DefaultSources.items.map { def ->
+            val current = existingById[def.id]
             def.copy(
                 lastSyncedAt = current?.lastSyncedAt ?: 0L,
                 lastSyncStatus = current?.lastSyncStatus ?: SourceSiteEntity.SYNC_IDLE,
                 itemCount = current?.itemCount ?: 0,
             )
         }
-        sourceDao.deleteExcept(keepId)
-        mediaDao.deleteAllNotFromSource(keepId)
+        sourceDao.deleteExceptIds(keepIds)
+        mediaDao.deleteAllNotFromSources(keepIds)
         sourceDao.upsertAll(merged)
     }
 

@@ -177,6 +177,7 @@ fun InlineMoviePlayerCard(
         if (cookieHeader.isNotBlank()) {
             headers["Cookie"] = cookieHeader
         }
+        headers["Accept"] = "*/*"
         return headers
     }
 
@@ -194,7 +195,7 @@ fun InlineMoviePlayerCard(
         }
         releaseInlinePlayer()
         try {
-            val okHttpFactory = OkHttpDataSource.Factory(SourceSyncEngine.sharedHttpClient)
+            val okHttpFactory = OkHttpDataSource.Factory(SourceSyncEngine.playerHttpClient)
                 .setUserAgent(SourceSyncEngine.MOBILE_USER_AGENT)
                 .setDefaultRequestProperties(buildAuthHeaders(stream))
             val dataSourceFactory = DefaultDataSource.Factory(context, okHttpFactory)
@@ -220,7 +221,7 @@ fun InlineMoviePlayerCard(
                     onStreamFailed()
                 }
             })
-            player.setMediaItem(MediaItem.fromUri(stream.url))
+            player.setMediaItem(SourceSyncEngine.buildMediaItem(stream.url))
             player.prepare()
             player.playWhenReady = true
             player.volume = if (isMuted) 0f else 1f

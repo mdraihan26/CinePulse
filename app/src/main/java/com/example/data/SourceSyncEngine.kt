@@ -40,6 +40,60 @@ object SourceSyncEngine {
             .build()
     }
 
+    /**
+     * Dedicated ExoPlayer HTTP client with CookieManager-backed CookieJar so HLS
+     * playlists, sub-manifests, and video segments seamlessly inherit session cookies.
+     */
+    val playerHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .cookieJar(object : okhttp3.CookieJar {
+                override fun saveFromResponse(url: okhttp3.HttpUrl, cookies: List<okhttp3.Cookie>) {
+                    try {
+                        val cm = android.webkit.CookieManager.getInstance()
+                        cookies.forEach { cookie ->
+                            cm.setCookie(url.toString(), cookie.toString())
+                        }
+                    } catch (_: Throwable) {
+                        // Ignore on headless environments
+                    }
+                }
+
+                override fun loadForRequest(url: okhttp3.HttpUrl): List<okhttp3.Cookie> {
+                    return try {
+                        val raw = android.webkit.CookieManager.getInstance().getCookie(url.toString()).orEmpty()
+                        if (raw.isBlank()) return emptyList()
+                        raw.split(';').mapNotNull { part ->
+                            okhttp3.Cookie.parse(url, part.trim())
+                        }
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
+                }
+            })
+            .build()
+    }
+
+    fun buildMediaItem(streamUrl: String): androidx.media3.common.MediaItem {
+        val lower = streamUrl.lowercase(Locale.ROOT)
+        val builder = androidx.media3.common.MediaItem.Builder().setUri(streamUrl)
+        when {
+            lower.contains(".m3u8") ||
+                lower.contains("format=hls") ||
+                lower.contains("master.txt") ||
+                lower.contains("playlist.m3u8") ||
+                lower.contains("/hls/") ->
+                builder.setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+            lower.contains(".mpd") || lower.contains("/manifest.mpd") ->
+                builder.setMimeType(androidx.media3.common.MimeTypes.APPLICATION_MPD)
+        }
+        return builder.build()
+    }
+
     suspend fun fetchSource(source: SourceSiteEntity): SyncOutcome = withContext(Dispatchers.IO) {
         val safeUrl = UrlSecurity.normalizeAndValidateHttpUrl(source.url)
             ?: return@withContext SyncOutcome(
@@ -56,6 +110,11 @@ object SourceSyncEngine {
             add(safeUrl to DESKTOP_USER_AGENT)
             if (rootOrigin != safeUrl) {
                 add(rootOrigin to MOBILE_USER_AGENT)
+            }
+            if (source.id == DefaultSources.PRIMARY_ANIME_SOURCE_ID || source.category.contains("Anime", true)) {
+                val base = rootOrigin.trimEnd('/')
+                add("$base/browse" to MOBILE_USER_AGENT)
+                add("$base/home" to DESKTOP_USER_AGENT)
             }
         }
 
@@ -280,6 +339,7 @@ object SourceSyncEngine {
             "a[href*='/series/']:has(img)",
             "a[href*='/epi/']:has(img)",
             "a[href*='/anime/']:has(img)",
+            "a[href*='/watch/']:has(img)",
         )
 
         for (selector in cardSelectors) {
@@ -564,10 +624,11 @@ object SourceSyncEngine {
 
     private val SITE_SPAM_PATTERNS = listOf(
         "hdhub4u", "4khdhub", "hdplay4u", "animedekho", "india4movies",
-        "movielinkbd", "novahd", "moviebox01", "welcome to official",
+        "movielinkbd", "novahd", "moviebox01", "yomi.to", "yomi.is", "welcome to official",
         "free download hd movies", "download hd movies", "join telegram",
         "looking for", "watch and get the full", "official website",
         "enjoy latest movies from bollywood", "south indian", "telegram channel",
+        "bookmark yomi",
     )
 
     fun sanitizeSynopsis(raw: String?): String {

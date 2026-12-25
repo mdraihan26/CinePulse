@@ -55,7 +55,7 @@ private const val HIDDEN_SNIFF_JS = """
       }
     }
     function isMedia(u) {
-      return /\.(m3u8|mp4|mkv|webm|mpd)(\?|$|#)|master\.txt|format=hls|manifest\.m3u8|playlist\.m3u8/i.test(u);
+      return /\.(m3u8|mp4|mkv|webm|mpd)(\?|$|#)|master\.txt|format=hls|manifest\.m3u8|playlist\.m3u8|\/hls\//i.test(u);
     }
 
     // 1. Inspect <video> & <source> tags
@@ -194,7 +194,7 @@ fun HiddenStreamSniffer(
             .mapNotNull { UrlSecurity.normalizeAndValidateHttpUrl(it) }
             .filter { !UrlSecurity.isAdOrPopupUrl(it) && !UrlSecurity.isTrailerOrSocialEmbedUrl(it) }
             .distinct()
-            .take(3)
+            .take(4)
     }
 
     if (safeQueue.isEmpty()) {
@@ -264,18 +264,18 @@ fun HiddenStreamSniffer(
         }
     }
 
-    // Fast per-candidate sniff loop: checks early at 650ms and advances in ~5.4s max
+    // Fast per-candidate sniff loop: checks early at 750ms, polls up to 7 times (~8s max), stops instantly on capture
     LaunchedEffect(activeUrl, isFinished) {
         if (isFinished) return@LaunchedEffect
-        delay(650L)
-        repeat(5) {
+        delay(750L)
+        repeat(7) {
             if (isFinished || hasCaptured) return@LaunchedEffect
             try {
                 webViewRef?.evaluateJavascript(HIDDEN_SNIFF_JS, null)
             } catch (_: Throwable) {
                 // Ignore transient eval issues
             }
-            delay(950L)
+            delay(1000L)
         }
         advanceOrFinish()
     }

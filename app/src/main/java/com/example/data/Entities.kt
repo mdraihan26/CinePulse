@@ -60,20 +60,35 @@ data class WatchHistoryEntity(
 )
 
 object DefaultSources {
-    const val PRIMARY_SOURCE_ID = "moviebox01"
-    const val PRIMARY_SOURCE_URL = "https://moviebox01.com/"
+    const val PRIMARY_MOVIE_SOURCE_ID = "hdplay4u"
+    const val PRIMARY_MOVIE_SOURCE_URL = "https://hdplay4u.net/"
+    const val PRIMARY_ANIME_SOURCE_ID = "yomi"
+    const val PRIMARY_ANIME_SOURCE_URL = "https://yomi.to/"
+
+    val keptSourceIds: List<String> = listOf(PRIMARY_MOVIE_SOURCE_ID, PRIMARY_ANIME_SOURCE_ID)
 
     val items: List<SourceSiteEntity> = listOf(
         SourceSiteEntity(
-            id = PRIMARY_SOURCE_ID,
-            name = "MovieBox",
-            url = PRIMARY_SOURCE_URL,
+            id = PRIMARY_MOVIE_SOURCE_ID,
+            name = "Cinema",
+            url = PRIMARY_MOVIE_SOURCE_URL,
             category = "Movies & Series",
-            languages = "English,Hindi,Bangla,Anime",
+            languages = "Hindi,English,Dual Audio,Bangla",
             accentColorHex = "#FF4D5A",
             isEnabled = true,
             isDefault = true,
             displayOrder = 0,
+        ),
+        SourceSiteEntity(
+            id = PRIMARY_ANIME_SOURCE_ID,
+            name = "Anime",
+            url = PRIMARY_ANIME_SOURCE_URL,
+            category = "Anime",
+            languages = "English,Japanese,Sub,Dub,Anime",
+            accentColorHex = "#8B7CFF",
+            isEnabled = true,
+            isDefault = true,
+            displayOrder = 1,
         ),
     )
 }

@@ -215,7 +215,8 @@ fun VideoPlayerScreen(
         if (resolvedCookies.isNotBlank()) {
             headers["Cookie"] = resolvedCookies
         }
-        val httpFactory = OkHttpDataSource.Factory(SourceSyncEngine.sharedHttpClient)
+        headers["Accept"] = "*/*"
+        val httpFactory = OkHttpDataSource.Factory(SourceSyncEngine.playerHttpClient)
             .setUserAgent(userAgent.ifBlank { SourceSyncEngine.MOBILE_USER_AGENT })
             .setDefaultRequestProperties(headers)
         val combinedFactory = DefaultDataSource.Factory(context, httpFactory)
@@ -223,7 +224,7 @@ fun VideoPlayerScreen(
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(combinedFactory))
             .build().apply {
-                setMediaItem(MediaItem.fromUri(activeStreamUrl))
+                setMediaItem(SourceSyncEngine.buildMediaItem(activeStreamUrl))
                 prepare()
                 playWhenReady = true
             }
