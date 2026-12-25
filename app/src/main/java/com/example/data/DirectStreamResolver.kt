@@ -24,15 +24,29 @@ data class ResolvedStream(
     val isHealthy: Boolean = true,
 )
 
+data class CastMember(
+    val name: String,
+    val photoUrl: String = "",
+)
+
 data class ResolvedEpisode(
     val label: String,
     val pageUrl: String,
+    val thumbnailUrl: String = "",
+    val seasonLabel: String = "Season 1",
 )
 
 data class ResolvedMediaDetails(
     val pageUrl: String,
     val synopsis: String = "",
     val posterUrl: String = "",
+    val rating: String = "",
+    val duration: String = "",
+    val audioLanguages: List<String> = emptyList(),
+    val genres: List<String> = emptyList(),
+    val director: String = "",
+    val releaseDate: String = "",
+    val cast: List<CastMember> = emptyList(),
     val directStreams: List<ResolvedStream> = emptyList(),
     val embedPlayers: List<ResolvedStream> = emptyList(),
     val episodes: List<ResolvedEpisode> = emptyList(),
@@ -96,12 +110,26 @@ object DirectStreamResolver {
         val mergedDirect = LinkedHashMap<String, ResolvedStream>()
         val mergedEmbeds = LinkedHashMap<String, ResolvedStream>()
         val mergedEpisodes = LinkedHashMap<String, ResolvedEpisode>()
+        val mergedAudio = LinkedHashSet<String>()
+        val mergedGenres = LinkedHashSet<String>()
+        val mergedCast = LinkedHashMap<String, CastMember>()
         var bestSynopsis = ""
         var bestPoster = ""
+        var bestRating = ""
+        var bestDuration = ""
+        var bestDirector = ""
+        var bestReleaseDate = ""
 
         results.forEach { res ->
             if (bestSynopsis.isBlank() && res.synopsis.isNotBlank()) bestSynopsis = res.synopsis
             if (bestPoster.isBlank() && res.posterUrl.isNotBlank()) bestPoster = res.posterUrl
+            if (bestRating.isBlank() && res.rating.isNotBlank()) bestRating = res.rating
+            if (bestDuration.isBlank() && res.duration.isNotBlank()) bestDuration = res.duration
+            if (bestDirector.isBlank() && res.director.isNotBlank()) bestDirector = res.director
+            if (bestReleaseDate.isBlank() && res.releaseDate.isNotBlank()) bestReleaseDate = res.releaseDate
+            mergedAudio.addAll(res.audioLanguages)
+            mergedGenres.addAll(res.genres)
+            res.cast.forEach { c -> mergedCast.putIfAbsent(c.name.lowercase(Locale.ROOT), c) }
             res.directStreams.forEach { s -> mergedDirect.putIfAbsent(s.url, s) }
             res.embedPlayers.forEach { e -> mergedEmbeds.putIfAbsent(e.url, e) }
             res.episodes.forEach { ep -> mergedEpisodes.putIfAbsent(ep.pageUrl, ep) }
@@ -127,11 +155,77 @@ object DirectStreamResolver {
             pageUrl = uniqueUrls.first(),
             synopsis = bestSynopsis,
             posterUrl = bestPoster,
+            rating = bestRating,
+            duration = bestDuration,
+            audioLanguages = mergedAudio.toList().take(6),
+            genres = mergedGenres.toList().take(5),
+            director = bestDirector,
+            releaseDate = bestReleaseDate,
+            cast = mergedCast.values.toList().take(10),
             directStreams = rankedDirect,
             embedPlayers = cleanEmbeds,
             episodes = mergedEpisodes.values.toList(),
             bestAutoStream = bestAuto,
             requiresInlinePlayer = bestAuto == null,
+        )
+    }
+
+    /**
+     * Resolves across all known matching source pages, and if no playable direct stream
+     * is found yet, quietly searches the top backend catalogs by clean title to discover
+     * a real playable mirror automatically (zero website names exposed).
+     */
+    suspend fun resolveWithAutoMirrorSearch(
+        pageUrls: List<String>,
+        title: String,
+    ): ResolvedMediaDetails = withContext(Dispatchers.IO) {
+        val initial = resolveAcrossSources(pageUrls, title)
+        if (initial.directStreams.isNotEmpty() || initial.embedPlayers.isNotEmpty()) {
+            return@withContext initial
+        }
+        val cleanQuery = SourceSyncEngine.displayTitle(title)
+            .replace(Regex("\\((19|20)\\d{2}\\)"), "")
+            .trim()
+        if (cleanQuery.length < 2) return@withContext initial
+
+        val targetKey = SourceSyncEngine.normalizeTitleKey(cleanQuery)
+        val alreadyTried = pageUrls.toSet()
+        val mirrorSources = DefaultSources.items.filter {
+            it.id in setOf("hdplay4u", "4khdhub", "animedekho", "hdhub4u", "moviebox01")
+        }.take(4)
+
+        val discoveredUrls = coroutineScope {
+            mirrorSources.map { src ->
+                async(Dispatchers.IO) {
+                    try {
+                        val outcome = SourceSyncEngine.searchSource(src, cleanQuery)
+                        outcome.extractedItems
+                            .firstOrNull { item ->
+                                val key = SourceSyncEngine.normalizeTitleKey(item.title)
+                                key == targetKey || key.contains(targetKey) || targetKey.contains(key)
+                            }
+                            ?.pageUrl
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            }.awaitAll().filterNotNull().filter { it !in alreadyTried }.distinct().take(3)
+        }
+
+        if (discoveredUrls.isEmpty()) return@withContext initial
+        val combined = (pageUrls + discoveredUrls).distinct().take(4)
+        val merged = resolveAcrossSources(combined, title)
+        merged.copy(
+            synopsis = merged.synopsis.ifBlank { initial.synopsis },
+            posterUrl = merged.posterUrl.ifBlank { initial.posterUrl },
+            rating = merged.rating.ifBlank { initial.rating },
+            duration = merged.duration.ifBlank { initial.duration },
+            audioLanguages = merged.audioLanguages.ifEmpty { initial.audioLanguages },
+            genres = merged.genres.ifEmpty { initial.genres },
+            director = merged.director.ifBlank { initial.director },
+            releaseDate = merged.releaseDate.ifBlank { initial.releaseDate },
+            cast = merged.cast.ifEmpty { initial.cast },
+            episodes = merged.episodes.ifEmpty { initial.episodes },
         )
     }
 
@@ -195,17 +289,59 @@ object DirectStreamResolver {
             ).orEmpty()
 
             synopsis = listOf(
+                doc.selectFirst(".synopsis, .plot, .storyline, .overview, .wp-content p")?.text(),
                 doc.selectFirst("meta[property=og:description]")?.attr("content"),
                 doc.selectFirst("meta[name=description]")?.attr("content"),
-                doc.selectFirst(".synopsis, .description, .entry-content p, .plot")?.text(),
-            ).firstOrNull { !it.isNullOrBlank() && it.trim().length >= 20 }
-                ?.replace(Regex("\\s+"), " ")
-                ?.replace(Regex("(?i)^looking for .+?(download|watch)\\?\\s*"), "")
-                ?.replace(Regex("(?i)watch and get the full\\s+full movie\\s*in\\s*\\|?\\s*hd quality\\.?"), "")
-                ?.replace(Regex("\\s+"), " ")
-                ?.trim()
-                ?.take(340)
+                doc.select(".entry-content p").firstOrNull { p ->
+                    p.text().length >= 35 && !p.text().contains("download", true)
+                }?.text(),
+            ).mapNotNull { SourceSyncEngine.sanitizeSynopsis(it) }
+                .firstOrNull { it.length >= 20 }
                 .orEmpty()
+
+            val fullText = doc.text()
+            val rating = Regex("""(?:IMDb|Rating)?\s*[:★]?\s*\b([1-9](?:\.\d)?)\s*/\s*10\b""", RegexOption.IGNORE_CASE)
+                .find(fullText)?.groupValues?.getOrNull(1)
+                ?: doc.selectFirst(".rating, .imdb, .score, [itemprop=ratingValue]")?.text()
+                    ?.let { Regex("""\b([1-9](?:\.\d)?)\b""").find(it)?.groupValues?.getOrNull(1) }
+                .orEmpty()
+            val duration = Regex("""\b(\d\s*h\s*\d{1,2}\s*m|\d{2,3}\s*min)\b""", RegexOption.IGNORE_CASE)
+                .find(fullText)?.groupValues?.getOrNull(1)
+                .orEmpty()
+            val audioSet = LinkedHashSet<String>()
+            val langSource = "$fallbackTitle ${doc.select(".lang, .audio, .language, .entry-title, h1").text()}"
+            listOf("Hindi", "English", "Bangla", "Tamil", "Telugu", "Malayalam", "Kannada", "Japanese", "Korean", "Punjabi")
+                .forEach { lang ->
+                    if (langSource.contains(lang, ignoreCase = true) ||
+                        (lang == "Bangla" && langSource.contains("Bengali", true))
+                    ) {
+                        audioSet.add(lang)
+                    }
+                }
+            val genres = doc.select("a[href*='/genre/'], .genres a, .genre a, [itemprop=genre]")
+                .map { it.text().trim() }
+                .filter { it.length in 3..22 && !it.contains("download", true) }
+                .distinct()
+                .take(5)
+            val director = doc.selectFirst("[itemprop=director], .director a, .director")
+                ?.text()?.replace(Regex("(?i)^director\\s*:?\\s*"), "")?.trim()?.take(48).orEmpty()
+            val releaseDate = doc.selectFirst("[itemprop=datePublished], .release, time")
+                ?.text()?.trim()?.take(24).orEmpty()
+            val castMembers = doc.select(".cast .person, .cast-item, [itemprop=actor], .actors .person")
+                .mapNotNull { el ->
+                    val name = el.selectFirst(".name, [itemprop=name], figcaption, span")?.text()?.trim()
+                        ?: el.text().trim()
+                    if (name.length !in 2..36) return@mapNotNull null
+                    val photo = el.selectFirst("img")?.let { img ->
+                        resolveAbsUrl(
+                            img.attr("data-src").ifBlank { img.attr("data-lazy-src") }.ifBlank { img.attr("src") },
+                            safePage,
+                        )
+                    }.orEmpty()
+                    CastMember(name = name, photoUrl = photo)
+                }
+                .distinctBy { it.name.lowercase(Locale.ROOT) }
+                .take(10)
 
             // 1. Direct <video> / <source> tags
             doc.select("video[src], video source[src], source[src]").forEach { el ->
@@ -304,12 +440,18 @@ object DirectStreamResolver {
                 )
             }
 
-            // 4. Episode / Part / Quality / Server links (also follow up to 2 real stream-host links!)
-            val epRegex = Regex("(?i)(episode|ep\\s*\\d+|part\\s*\\d+|season\\s*\\d+|480p|720p|1080p|4k|watch now|play now|server\\s*\\d+)")
-            val externalServerHints = listOf("hubcloud", "vcloud", "gdflix", "streamwish", "vidhide", "filemoon", "streamtape", "dood", "voe", "mixdrop", "mp4upload", "pixeldrain", "gofile", "fastdl")
+            // 4. Episode / Part / Quality / Server links (also follow up to 2 hops on cloud wrappers!)
+            val epRegex = Regex("(?i)(episode|ep\\s*\\d+|s\\d+\\s*e\\d+|part\\s*\\d+|season\\s*\\d+|480p|720p|1080p|4k|watch now|play now|server\\s*\\d+)")
+            val externalServerHints = listOf(
+                "hubcloud", "hubdrive", "hubcdn", "vcloud", "gdflix", "hdstream4u",
+                "streamwish", "vidhide", "filemoon", "streamtape", "dood", "voe",
+                "mixdrop", "mp4upload", "pixeldrain", "gofile", "fastdl", "gamerxyt",
+                "workers.dev", "r2.dev", "fsl",
+            )
+            val directButtonTextRegex = Regex("(?i)(instant|10gbps|fsl|pixelserver|direct|watch online|play now|cloud download|download here)")
             val serverHopCandidates = LinkedHashSet<String>()
             doc.select("a[href]").forEach { anchor ->
-                if (episodeList.size >= 24) return@forEach
+                if (episodeList.size >= 30) return@forEach
                 val text = anchor.text().replace(Regex("\\s+"), " ").trim()
                 val rawHref = anchor.attr("abs:href").ifBlank { anchor.attr("href") }
                 val abs = resolveAbsUrl(rawHref, safePage) ?: return@forEach
@@ -333,53 +475,91 @@ object DirectStreamResolver {
                 }
 
                 val lowerAbs = abs.lowercase(Locale.ROOT)
-                if (externalServerHints.any { lowerAbs.contains(it) } && serverHopCandidates.size < 3) {
+                if ((externalServerHints.any { lowerAbs.contains(it) } || directButtonTextRegex.containsMatchIn(text)) &&
+                    serverHopCandidates.size < 4
+                ) {
                     serverHopCandidates.add(abs)
                 }
 
-                if (text.length in 3..56 && epRegex.containsMatchIn(text) &&
+                if (text.length in 3..58 && epRegex.containsMatchIn(text) &&
                     UrlSecurity.isSameSite(abs, safePage) && !UrlSecurity.isJunkCatalogLink(abs)
                 ) {
-                    episodeList.putIfAbsent(abs, ResolvedEpisode(label = text, pageUrl = abs))
+                    val thumb = anchor.selectFirst("img")?.let { img ->
+                        resolveAbsUrl(
+                            img.attr("data-src").ifBlank { img.attr("data-lazy-src") }.ifBlank { img.attr("src") },
+                            safePage,
+                        )
+                    }.orEmpty()
+                    val seasonMatch = Regex("(?i)(?:season\\s*(\\d+)|s(\\d+)\\s*e\\d+)").find(text)
+                    val sNum = seasonMatch?.groupValues?.getOrNull(1)?.ifBlank { seasonMatch.groupValues.getOrNull(2).orEmpty() }
+                    episodeList.putIfAbsent(
+                        abs,
+                        ResolvedEpisode(
+                            label = text,
+                            pageUrl = abs,
+                            thumbnailUrl = thumb,
+                            seasonLabel = if (!sNum.isNullOrBlank()) "Season $sNum" else "Season 1",
+                        ),
+                    )
                 }
             }
 
-            // Quietly peek at up to 2 external stream-host links to unwrap real direct video URLs
+            // Quietly follow up to 2 hops on cloud/stream wrappers (HubCloud -> FSL / PixelServer / MP4 / M3U8)
             if (directList.isEmpty() && serverHopCandidates.isNotEmpty()) {
-                serverHopCandidates.take(2).forEachIndexed { idx, serverUrl ->
+                val secondHopQueue = LinkedHashSet<Pair<String, String>>() // url to referer
+                serverHopCandidates.take(3).forEachIndexed { idx, serverUrl ->
                     val hopOrigin = UrlSecurity.extractOrigin(serverUrl)
-                    val hopHtml = fetchHtml(serverUrl, referer = safePage)
-                    if (!hopHtml.isNullOrBlank()) {
-                        UrlSecurity.extractDirectStreamUrlsFromText(hopHtml).forEach { unwrapped ->
-                            if (!directList.containsKey(unwrapped)) {
-                                val badge = UrlSecurity.detectStreamBadge(unwrapped)
-                                val hostTag = friendlyServerName(unwrapped, directList.size + 1)
-                                directList[unwrapped] = ResolvedStream(
-                                    label = "$hostTag • $badge",
-                                    serverName = hostTag,
-                                    url = unwrapped,
-                                    formatBadge = badge,
-                                    qualityScore = computeQualityScore(unwrapped, badge) + 4,
-                                    referer = hopOrigin.ifBlank { pageOrigin },
-                                    isDirectMedia = true,
-                                )
-                            }
-                        }
-                        if (embedList.size < 4 && UrlSecurity.isLikelyPlayerEmbedUrl(serverUrl, pageOrigin)) {
-                            val eName = friendlyEmbedName(serverUrl, embedList.size + idx + 1)
-                            embedList.putIfAbsent(
-                                serverUrl,
-                                ResolvedStream(
-                                    label = eName,
-                                    serverName = eName,
-                                    url = serverUrl,
-                                    formatBadge = "WEB",
-                                    qualityScore = 8 - idx,
-                                    referer = safePage,
-                                    isDirectMedia = false,
-                                ),
+                    val hopHtml = fetchHtml(serverUrl, referer = safePage) ?: return@forEachIndexed
+                    collectStreamsFromHtml(hopHtml, hopOrigin.ifBlank { pageOrigin }, directList)
+                    val hopDoc = Jsoup.parse(hopHtml, serverUrl)
+                    hopDoc.select("a[href], iframe[src], iframe[data-src]").forEach { el ->
+                        val raw = el.attr("abs:href")
+                            .ifBlank { el.attr("abs:src") }
+                            .ifBlank { el.attr("data-src") }
+                        val nextUrl = resolveAbsUrl(raw, serverUrl) ?: return@forEach
+                        if (UrlSecurity.isAdOrPopupUrl(nextUrl) || UrlSecurity.isTrailerOrSocialEmbedUrl(nextUrl)) return@forEach
+                        if (UrlSecurity.isDirectVideoStreamUrl(nextUrl) && !directList.containsKey(nextUrl)) {
+                            val badge = UrlSecurity.detectStreamBadge(nextUrl)
+                            val hostTag = friendlyServerName(nextUrl, directList.size + 1)
+                            directList[nextUrl] = ResolvedStream(
+                                label = "$hostTag • $badge",
+                                serverName = hostTag,
+                                url = nextUrl,
+                                formatBadge = badge,
+                                qualityScore = computeQualityScore("${el.text()} $nextUrl", badge) + 6,
+                                referer = hopOrigin.ifBlank { pageOrigin },
+                                isDirectMedia = true,
                             )
+                        } else if (secondHopQueue.size < 3 &&
+                            (externalServerHints.any { nextUrl.lowercase(Locale.ROOT).contains(it) } ||
+                                directButtonTextRegex.containsMatchIn(el.text()))
+                        ) {
+                            secondHopQueue.add(nextUrl to serverUrl)
                         }
+                    }
+                    if (embedList.size < 4 && UrlSecurity.isLikelyPlayerEmbedUrl(serverUrl, pageOrigin)) {
+                        val eName = friendlyEmbedName(serverUrl, embedList.size + idx + 1)
+                        embedList.putIfAbsent(
+                            serverUrl,
+                            ResolvedStream(
+                                label = eName,
+                                serverName = eName,
+                                url = serverUrl,
+                                formatBadge = "WEB",
+                                qualityScore = 8 - idx,
+                                referer = safePage,
+                                isDirectMedia = false,
+                            ),
+                        )
+                    }
+                }
+
+                // Hop 2: follow FSL / Instant / GamerXYT / Cloud links
+                if (directList.isEmpty() && secondHopQueue.isNotEmpty()) {
+                    secondHopQueue.take(2).forEach { (hop2Url, ref) ->
+                        val hop2Html = fetchHtml(hop2Url, referer = ref) ?: return@forEach
+                        val hop2Origin = UrlSecurity.extractOrigin(hop2Url)
+                        collectStreamsFromHtml(hop2Html, hop2Origin.ifBlank { ref }, directList)
                     }
                 }
             }
@@ -389,12 +569,20 @@ object DirectStreamResolver {
             val bestAuto = probedDirect.firstOrNull { it.isHealthy }
                 ?: probedDirect.firstOrNull()
 
+            val cleanTitle = SourceSyncEngine.displayTitle(fallbackTitle)
             ResolvedMediaDetails(
                 pageUrl = safePage,
                 synopsis = synopsis.ifBlank {
-                    if (fallbackTitle.isNotBlank()) "Watch $fallbackTitle right inside CinePulse. Auto Server automatically picks the fastest working HD server for smooth playback." else ""
+                    if (cleanTitle.isNotBlank()) "Stream $cleanTitle in HD inside CinePulse. Auto Server automatically picks the fastest working mirror." else ""
                 },
                 posterUrl = posterUrl,
+                rating = rating,
+                duration = duration,
+                audioLanguages = audioSet.toList(),
+                genres = genres,
+                director = director,
+                releaseDate = releaseDate,
+                cast = castMembers,
                 directStreams = probedDirect,
                 embedPlayers = embedList.values.toList(),
                 episodes = episodeList.values.toList(),
@@ -402,6 +590,37 @@ object DirectStreamResolver {
                 requiresInlinePlayer = bestAuto == null,
             )
         }
+
+    private fun collectStreamsFromHtml(
+        html: String,
+        referer: String,
+        directList: LinkedHashMap<String, ResolvedStream>,
+    ) {
+        UrlSecurity.extractDirectStreamUrlsFromText(html).forEach { unwrapped ->
+            if (!directList.containsKey(unwrapped)) {
+                val badge = UrlSecurity.detectStreamBadge(unwrapped)
+                val hostTag = friendlyServerName(unwrapped, directList.size + 1)
+                directList[unwrapped] = ResolvedStream(
+                    label = "$hostTag • $badge",
+                    serverName = hostTag,
+                    url = unwrapped,
+                    formatBadge = badge,
+                    qualityScore = computeQualityScore(unwrapped, badge) + 4,
+                    referer = referer,
+                    isDirectMedia = true,
+                )
+            }
+        }
+        extractBase64Streams(html, referer).forEach { stream ->
+            if (!directList.containsKey(stream.url)) {
+                val hostTag = friendlyServerName(stream.url, directList.size + 1)
+                directList[stream.url] = stream.copy(
+                    label = "$hostTag • ${stream.formatBadge}",
+                    serverName = hostTag,
+                )
+            }
+        }
+    }
 
     /**
      * Quickly pings candidate stream URLs with a lightweight Range request to detect live servers,

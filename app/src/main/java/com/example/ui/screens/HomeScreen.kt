@@ -60,11 +60,13 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.MediaItemEntity
+import com.example.data.SourceSyncEngine
 import com.example.data.WatchHistoryEntity
 import com.example.ui.components.CinemaPosterImage
 import com.example.ui.components.ContinueWatchingCard
 import com.example.ui.components.MediaPosterCard
 import com.example.ui.components.TopTenPosterCard
+import com.example.ui.components.WidescreenReleaseCard
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CinemaCoral
 import com.example.ui.theme.EmeraldLive
@@ -76,7 +78,7 @@ import com.example.ui.theme.SkyBangla
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
-private val HOME_FILTERS = listOf("All", "Top 10", "Hindi", "Anime", "Bangla", "English", "Series", "New")
+private val HOME_FILTERS = listOf("All", "Top 10", "4K", "Hindi", "Anime", "Bangla", "English", "Series", "New")
 
 @Composable
 fun HomeScreen(
@@ -146,9 +148,21 @@ fun HomeScreen(
         }.take(16)
     }
 
+    val fourKItems = remember(baseItems) {
+        baseItems.filter {
+            it.qualityTag.equals("4K", true) ||
+                it.title.contains("4K", true) ||
+                it.title.contains("2160p", true) ||
+                it.sourceId == "4khdhub"
+        }.take(24)
+    }
+
+    val newReleasesWide = remember(baseItems) { baseItems.take(10) }
+
     val filteredMedia = remember(baseItems, activeFilter) {
         when (activeFilter) {
             "Top 10" -> topTenItems
+            "4K" -> fourKItems
             "Hindi" -> hindiMovies
             "Anime" -> animeItems
             "Bangla" -> banglaMovies
@@ -367,7 +381,7 @@ fun HomeScreen(
                                 }
                             }
                             Text(
-                                text = featuredItem.title,
+                                text = remember(featuredItem.title) { SourceSyncEngine.displayTitle(featuredItem.title) },
                                 style = MaterialTheme.typography.headlineMedium,
                                 color = TextPrimary,
                                 maxLines = 2,
@@ -514,8 +528,32 @@ fun HomeScreen(
             }
         }
 
-        // Curated Horizontal Shelves (Top 10, Hindi, Anime, Bangla, English, Series)
+        // Curated Horizontal Shelves (New Releases widescreen, Top 10, Hindi, Anime, Bangla, English, Series)
         if (showCategorizedShelves) {
+            if (newReleasesWide.isNotEmpty()) {
+                item(key = "shelf_new_wide") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ShelfHeader(
+                            title = "New Releases",
+                            accent = AmberGold,
+                            actionLabel = "See All",
+                            onAction = { onSelectFilter("New") },
+                        )
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(newReleasesWide, key = { "wide_${it.id}" }) { item ->
+                                WidescreenReleaseCard(
+                                    item = item,
+                                    onClick = { onOpenMedia(item) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             if (topTenItems.isNotEmpty()) {
                 item(key = "shelf_top10") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

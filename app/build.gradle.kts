@@ -16,8 +16,14 @@ android {
     applicationId = "com.aistudio.cinepulse.mvwkqr"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    val ciVersionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull()
+      ?: System.getenv("VERSION_CODE")?.toIntOrNull()
+      ?: 2
+    val ciVersionName = (project.findProperty("versionName") as? String)
+      ?: System.getenv("VERSION_NAME")
+      ?: "1.1"
+    versionCode = ciVersionCode
+    versionName = ciVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -502,6 +502,58 @@ object SourceSyncEngine {
     }
 
     /**
+     * Produces a crisp MovieBox-style headline title by stripping release tags, codecs,
+     * resolutions, and audio bitrate noise (e.g., "King (2026) HDTC 1080p [x264]" -> "King (2026)").
+     */
+    fun displayTitle(raw: String): String {
+        val cleaned = raw
+            .replace(Regex("\\s+"), " ")
+            .replace(Regex("(?i)^(download|watch\\s+online|watch)\\s+"), "")
+            .replace(Regex("\\|.*$"), "")
+            .replace(Regex("\\[.*?\\]"), " ")
+            .replace(Regex("(?i)\\b(2160p|1080p|720p|480p|360p|4k|uhd|fhd|hdrip|hdtc|hdcam|camrip|v3cam|web[- ]?dl|webrip|bluray|brrip|hdtv|dvdrip|hevc|avc|x264|x265|10bit|hdr10?|dolby|atmos|aac|dd5\\.1|dd2\\.0|ddp5\\.1|esubs?|msubs?|hc[- ]?esub|dual audio|multi audio|full movie|unrated|extended|remastered|clean|nf|amzn|jiohotstar|hotstar|zee5|sonyliv)\\b"), " ")
+            .replace(Regex("(?i)\\b(hindi|english|bangla|bengali|tamil|telugu|malayalam|kannada|punjabi|korean|japanese)\\s*(&|and|/)?\\s*(hindi|english|bangla|bengali|tamil|telugu|malayalam|kannada|punjabi|korean|japanese)?\\b"), " ")
+            .replace(Regex("(?i)\\(\\s*(clean|dual|multi|hindi|english|bangla|dd2\\.0|dd5\\.1|esub)\\s*\\)"), " ")
+            .replace(Regex("\\s+[&+,/\\-]+\\s*$"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .trim('-', '|', ':', '•', '&', ',')
+            .trim()
+        return if (cleaned.length >= 2) cleaned.take(72) else cleanTitle(raw).take(72)
+    }
+
+    private val SITE_SPAM_PATTERNS = listOf(
+        "hdhub4u", "4khdhub", "hdplay4u", "animedekho", "india4movies",
+        "movielinkbd", "novahd", "moviebox01", "welcome to official",
+        "free download hd movies", "download hd movies", "join telegram",
+        "looking for", "watch and get the full", "official website",
+        "enjoy latest movies from bollywood", "south indian", "telegram channel",
+    )
+
+    fun sanitizeSynopsis(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        val collapsed = raw
+            .replace(Regex("\\s+"), " ")
+            .replace(Regex("(?i)^looking for .+?(download|watch)\\?\\s*"), "")
+            .replace(Regex("(?i)watch and get the full\\s+full movie\\s*in\\s*\\|?\\s*hd quality\\.?"), "")
+            .trim()
+        val lower = collapsed.lowercase(Locale.ROOT)
+        if (SITE_SPAM_PATTERNS.any { lower.contains(it) }) {
+            // Try salvaging clean story sentences that don't mention site names or download spam
+            val kept = collapsed
+                .split(Regex("(?<=[.!?])\\s+"))
+                .filter { sentence ->
+                    val sLower = sentence.lowercase(Locale.ROOT)
+                    sentence.length >= 18 && SITE_SPAM_PATTERNS.none { sLower.contains(it) }
+                }
+                .joinToString(" ")
+                .trim()
+            return kept.take(360)
+        }
+        return collapsed.take(360)
+    }
+
+    /**
      * Generates a canonical deduplication key so identical movies/anime found across
      * multiple configured sources collapse cleanly into a single card.
      */
@@ -510,7 +562,7 @@ object SourceSyncEngine {
             .replace(Regex("\\((19|20)\\d{2}\\)"), " ")
             .replace(Regex("\\b(19|20)\\d{2}\\b"), " ")
             .replace(Regex("\\[(.*?)\\]"), " ")
-            .replace(Regex("\\b(480p|720p|1080p|2160p|4k|hdrip|web-dl|webrip|bluray|brrip|hdtv|hevc|x264|x265|hindi|english|bangla|bengali|dual audio|multi audio|dubbed|subbed|sub|dub|esub|hq|full movie|free|online|watch|download|season\\s*\\d+|s\\d+|complete)\\b"), " ")
+            .replace(Regex("\\b(480p|720p|1080p|2160p|4k|hdrip|hdtc|hdcam|web-dl|webrip|bluray|brrip|hdtv|hevc|x264|x265|hindi|english|bangla|bengali|tamil|telugu|dual audio|multi audio|dubbed|subbed|sub|dub|esub|hq|full movie|free|online|watch|download|season\\s*\\d+|s\\d+|complete|clean)\\b"), " ")
             .replace(Regex("[^a-z0-9]+"), " ")
             .trim()
             .replace(Regex("\\s+"), " ")

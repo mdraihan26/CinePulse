@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -65,17 +66,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.CastMember
 import com.example.data.DirectStreamResolver
 import com.example.data.MediaItemEntity
 import com.example.data.ResolvedEpisode
@@ -99,10 +104,12 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
 /**
- * Netflix-style Movie / Anime / Series Details screen.
- * Shows full artwork, metadata badges, synopsis, Auto (Best) server health ranking,
- * prominent Play CTA, Watchlist toggle, Episodes/Qualities, and More Like This shelf.
- * The inline fallback WebView is NEVER mounted automatically — only when requested.
+ * MovieBox / HDPlay4u / AnimeDekho inspired Movie, Anime & Series Details screen.
+ * - Clean display title (no codec/resolution/site noise).
+ * - Never renders raw website homepages or carousels inside the player stage.
+ * - Silently searches mirrors across all backend sources for playable direct streams.
+ * - Displays rating, duration, audio languages, genres, director, released date, cast,
+ *   Auto (Best) server selector, seasons/episodes, and More Like This shelf.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -144,7 +151,8 @@ fun StreamDetailScreen(
     var isResolving by remember { mutableStateOf(true) }
     var details by remember { mutableStateOf<ResolvedMediaDetails?>(null) }
     var directServers by remember { mutableStateOf<List<ResolvedStream>>(emptyList()) }
-    var selectedServerMode by remember { mutableStateOf<Int>(-1) } // -1 = Auto (Best), >=0 = manual direct index
+    var selectedServerMode by remember { mutableStateOf<Int>(-1) } // -1 = Auto (Best)
+    var selectedSeason by remember { mutableStateOf("Season 1") }
     var isBookmarked by remember { mutableStateOf(false) }
     var blockedRedirects by remember { mutableIntStateOf(0) }
     var showInlinePlayer by remember { mutableStateOf(false) }
@@ -154,12 +162,43 @@ fun StreamDetailScreen(
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     var resolveTrigger by remember { mutableIntStateOf(0) }
 
+    val cleanDisplayTitle = remember(activeTitle) { SourceSyncEngine.displayTitle(activeTitle) }
     val activePoster = details?.posterUrl?.takeIf { it.isNotBlank() } ?: initialPosterUrl
     val effectiveServerIndex = if (selectedServerMode in directServers.indices) selectedServerMode else 0
     val chosenStream: ResolvedStream? = if (selectedServerMode == -1) {
         details?.bestAutoStream ?: directServers.firstOrNull()
     } else {
         directServers.getOrNull(selectedServerMode) ?: directServers.firstOrNull()
+    }
+
+    // ONLY real video embed players (NEVER raw website homepage/article pages!)
+    val realEmbedUrl = remember(details) {
+        details?.embedPlayers
+            ?.firstOrNull { UrlSecurity.isSafeHttpUrl(it.url) && !UrlSecurity.isTrailerOrSocialEmbedUrl(it.url) }
+            ?.url
+    }
+
+    val audioOptions = remember(details, languageTag) {
+        val list = details?.audioLanguages.orEmpty().toMutableList()
+        if (list.isEmpty() && languageTag.isNotBlank() && languageTag != "All") {
+            if (languageTag == "Dual Audio") {
+                list.add("Hindi")
+                list.add("English")
+            } else {
+                list.add(languageTag)
+            }
+        }
+        list.distinct()
+    }
+
+    val seasons = remember(details) {
+        details?.episodes.orEmpty().map { it.seasonLabel }.distinct().ifEmpty { emptyList() }
+    }
+
+    LaunchedEffect(seasons) {
+        if (seasons.isNotEmpty() && selectedSeason !in seasons) {
+            selectedSeason = seasons.first()
+        }
     }
 
     fun exitFullscreenVideo() {
@@ -178,15 +217,32 @@ fun StreamDetailScreen(
         activeInlineEmbedUrl = null
         onLaunchNativePlayer(
             stream.url,
-            activeTitle,
+            cleanDisplayTitle,
             activePageUrl,
             activePoster,
-            sourceName,
+            "",
             stream.referer,
             SourceSyncEngine.MOBILE_USER_AGENT,
             directServers,
             index.coerceIn(0, (directServers.size - 1).coerceAtLeast(0)),
         )
+    }
+
+    fun triggerPlay() {
+        when {
+            chosenStream != null -> launchNativeStream(chosenStream, effectiveServerIndex)
+            isResolving -> onMessage("Finding fastest playable mirror…")
+            realEmbedUrl != null -> {
+                webRendererCrashed = false
+                activeInlineEmbedUrl = realEmbedUrl
+                showInlinePlayer = true
+                onMessage("Opening clean inline player…")
+            }
+            else -> {
+                onMessage("Searching alternate servers for $cleanDisplayTitle…")
+                resolveTrigger++
+            }
+        }
     }
 
     LaunchedEffect(activePageUrl) {
@@ -205,7 +261,7 @@ fun StreamDetailScreen(
         } else {
             listOf(activePageUrl)
         }
-        val resolved = DirectStreamResolver.resolveAcrossSources(candidateUrls, activeTitle)
+        val resolved = DirectStreamResolver.resolveWithAutoMirrorSearch(candidateUrls, activeTitle)
         details = resolved
         directServers = resolved.directStreams
         isResolving = false
@@ -226,15 +282,6 @@ fun StreamDetailScreen(
         }
     }
 
-    val defaultEmbedUrl = remember(details, activePageUrl) {
-        details?.embedPlayers
-            ?.firstOrNull { UrlSecurity.isSafeHttpUrl(it.url) && !UrlSecurity.isTrailerOrSocialEmbedUrl(it.url) }
-            ?.url
-            ?: activePageUrl.takeIf {
-                UrlSecurity.isSafeHttpUrl(it) && !UrlSecurity.isTrailerOrSocialEmbedUrl(it)
-            }
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -245,121 +292,157 @@ fun StreamDetailScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .navigationBarsPadding(),
-            contentPadding = PaddingValues(bottom = 36.dp),
+            contentPadding = PaddingValues(bottom = 40.dp),
         ) {
-            // Netflix-style Full-Bleed Backdrop Hero Stage
-            item(key = "hero_backdrop") {
+            // MovieBox-style Top 16:9 / Cinematic Player Stage
+            item(key = "hero_stage") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(310.dp)
+                        .height(274.dp)
                         .background(Color.Black),
                 ) {
-                    if (showInlinePlayer && !webRendererCrashed) {
-                        val embedTarget = (activeInlineEmbedUrl ?: defaultEmbedUrl)
-                            ?.takeIf { UrlSecurity.isSafeHttpUrl(it) && !UrlSecurity.isTrailerOrSocialEmbedUrl(it) }
-                        if (embedTarget != null) {
-                            InlineLockedWebPlayer(
-                                embedUrl = embedTarget,
-                                activePageUrl = activePageUrl,
-                                adShieldEnabled = adShieldEnabled,
-                                activity = activity,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .statusBarsPadding(),
-                                onBlockedRedirect = {
-                                    if (blockedRedirects < 99) blockedRedirects++
-                                },
-                                onStreamCaptured = { captured ->
-                                    if (directServers.none { it.url == captured.url }) {
-                                        directServers = listOf(captured) + directServers
-                                    }
-                                },
-                                onRendererCrashed = {
-                                    webRendererCrashed = true
-                                    showInlinePlayer = false
-                                    activeInlineEmbedUrl = null
-                                    onMessage("Inline player reset — tap Play or try another server")
-                                },
-                                onShowCustomView = { v, cb ->
-                                    customVideoView = v
-                                    customViewCallback = cb
-                                },
-                                onHideCustomView = { exitFullscreenVideo() },
-                            )
-                        }
+                    val embedTarget = (activeInlineEmbedUrl ?: realEmbedUrl)
+                        ?.takeIf { UrlSecurity.isSafeHttpUrl(it) && !UrlSecurity.isTrailerOrSocialEmbedUrl(it) }
+                    if (showInlinePlayer && !webRendererCrashed && embedTarget != null) {
+                        InlineLockedWebPlayer(
+                            embedUrl = embedTarget,
+                            activePageUrl = activePageUrl,
+                            adShieldEnabled = adShieldEnabled,
+                            activity = activity,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .statusBarsPadding(),
+                            onBlockedRedirect = {
+                                if (blockedRedirects < 99) blockedRedirects++
+                            },
+                            onStreamCaptured = { captured ->
+                                if (directServers.none { it.url == captured.url }) {
+                                    directServers = listOf(captured) + directServers
+                                }
+                            },
+                            onRendererCrashed = {
+                                webRendererCrashed = true
+                                showInlinePlayer = false
+                                activeInlineEmbedUrl = null
+                                onMessage("Player reset — tap Play or pick another server")
+                            },
+                            onShowCustomView = { v, cb ->
+                                customVideoView = v
+                                customViewCallback = cb
+                            },
+                            onHideCustomView = { exitFullscreenVideo() },
+                        )
                     } else {
                         CinemaPosterImage(
                             posterUrl = activePoster,
                             sourcePageUrl = activePageUrl,
                             category = categoryTag,
-                            contentDescription = activeTitle,
+                            contentDescription = cleanDisplayTitle,
                             modifier = Modifier.fillMaxSize(),
                         )
-                        // Deep cinematic vignette scrim
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .background(
                                     Brush.verticalGradient(
                                         colors = listOf(
-                                            ObsidianBg.copy(alpha = 0.55f),
-                                            ObsidianBg.copy(alpha = 0.18f),
-                                            ObsidianBg.copy(alpha = 0.78f),
+                                            ObsidianBg.copy(alpha = 0.6f),
+                                            ObsidianBg.copy(alpha = 0.16f),
+                                            ObsidianBg.copy(alpha = 0.72f),
                                             ObsidianBg,
                                         ),
                                     ),
                                 ),
                         )
 
-                        // Center quick Play badge when user taps artwork directly
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .size(66.dp)
-                                .clip(CircleShape)
-                                .background(ObsidianBg.copy(alpha = 0.55f))
-                                .border(1.5.dp, TextPrimary.copy(alpha = 0.9f), CircleShape)
-                                .clickable {
-                                    if (chosenStream != null) {
-                                        launchNativeStream(chosenStream, effectiveServerIndex)
-                                    } else if (!isResolving) {
-                                        val target = defaultEmbedUrl
-                                        if (target != null) {
-                                            webRendererCrashed = false
-                                            activeInlineEmbedUrl = target
-                                            showInlinePlayer = true
-                                        } else {
-                                            onMessage("No playable server found yet — try Refresh later")
-                                        }
+                        // Center Play Trigger
+                        Column(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(68.dp)
+                                    .clip(CircleShape)
+                                    .background(if (chosenStream != null) CinemaCoral.copy(alpha = 0.92f) else ObsidianBg.copy(alpha = 0.62f))
+                                    .border(1.8.dp, TextPrimary.copy(alpha = 0.9f), CircleShape)
+                                    .clickable { triggerPlay() }
+                                    .testTag("detail_stage_play_button"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (isResolving) {
+                                    CircularProgressIndicator(
+                                        color = CinemaCoral,
+                                        strokeWidth = 3.dp,
+                                        modifier = Modifier.size(32.dp),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = stringResource(R.string.action_play_hd),
+                                        tint = TextPrimary,
+                                        modifier = Modifier.size(40.dp),
+                                    )
+                                }
+                            }
+                            if (isResolving) {
+                                SmallPill(
+                                    text = "Auto-finding best HD stream…",
+                                    background = ObsidianBg.copy(alpha = 0.78f),
+                                    content = AmberGold,
+                                )
+                            } else if (chosenStream != null) {
+                                SmallPill(
+                                    text = "Ready • ${chosenStream.formatBadge} Direct",
+                                    background = EmeraldLive.copy(alpha = 0.25f),
+                                    content = EmeraldLive,
+                                )
+                            } else if (realEmbedUrl != null) {
+                                SmallPill(
+                                    text = "Ready • Clean Inline Player",
+                                    background = ObsidianBg.copy(alpha = 0.78f),
+                                    content = SkyBangla,
+                                )
+                            }
+                        }
+
+                        // Mini bottom player preview strip (MovieBox aesthetic)
+                        if (audioOptions.isNotEmpty() || qualityTag.isNotBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    audioOptions.take(3).forEach { lang ->
+                                        SmallPill(
+                                            text = lang.take(3).uppercase(),
+                                            background = ObsidianSurfaceHigh.copy(alpha = 0.86f),
+                                            content = TextPrimary,
+                                        )
                                     }
                                 }
-                                .testTag("detail_stage_play_button"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (isResolving) {
-                                CircularProgressIndicator(
-                                    color = CinemaCoral,
-                                    strokeWidth = 3.dp,
-                                    modifier = Modifier.size(30.dp),
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = stringResource(R.string.action_play_hd),
-                                    tint = TextPrimary,
-                                    modifier = Modifier.size(38.dp),
+                                SmallPill(
+                                    text = chosenStream?.let { "Auto • ${it.formatBadge}" }
+                                        ?: qualityTag.ifBlank { "HD" },
+                                    background = ObsidianSurfaceHigh.copy(alpha = 0.86f),
+                                    content = AmberGold,
                                 )
                             }
                         }
                     }
 
-                    // Minimal Floating Top Bar
+                    // Top Floating Navigation Row
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -396,7 +479,7 @@ fun StreamDetailScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(ObsidianBg.copy(alpha = 0.72f))
-                                .border(1.dp, EmeraldLive.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                .border(1.dp, EmeraldLive.copy(alpha = 0.42f), RoundedCornerShape(10.dp))
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                         ) {
                             Icon(Icons.Rounded.Shield, contentDescription = null, tint = EmeraldLive, modifier = Modifier.size(13.dp))
@@ -406,38 +489,29 @@ fun StreamDetailScreen(
                 }
             }
 
-            // Title, Poster Thumb, Tags, Primary Play Button & Action Row
+            // MovieBox Title, Meta Pills, Play CTA & Actions
             item(key = "details_header") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                        .padding(horizontal = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalAlignment = Alignment.Bottom,
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        CinemaPosterImage(
-                            posterUrl = activePoster,
-                            sourcePageUrl = activePageUrl,
-                            category = categoryTag,
-                            contentDescription = activeTitle,
-                            modifier = Modifier
-                                .width(92.dp)
-                                .aspectRatio(0.68f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .border(1.dp, ObsidianOutline, RoundedCornerShape(12.dp)),
-                        )
                         Column(
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = activeTitle,
+                                text = cleanDisplayTitle,
                                 style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
                                 color = TextPrimary,
-                                maxLines = 3,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             FlowRow(
@@ -453,38 +527,64 @@ fun StreamDetailScreen(
                                     background = CinemaCoral.copy(alpha = 0.22f),
                                     content = CinemaCoral,
                                 )
-                                if (languageTag.isNotBlank() && languageTag != "All") {
-                                    SmallPill(text = languageTag, background = SkyBangla.copy(alpha = 0.2f), content = SkyBangla)
-                                }
-                                if (qualityTag.isNotBlank()) {
-                                    SmallPill(text = qualityTag, background = AmberGold.copy(alpha = 0.2f), content = AmberGold)
+                                if (details?.rating?.isNotBlank() == true) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(AmberGold.copy(alpha = 0.2f))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.Star, contentDescription = null, tint = AmberGold, modifier = Modifier.size(11.dp))
+                                        Text(
+                                            text = details!!.rating,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = AmberGold,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
                                 }
                                 if (yearTag.isNotBlank()) {
                                     SmallPill(text = yearTag, background = ObsidianSurfaceHigh, content = TextSecondary)
                                 }
+                                if (details?.duration?.isNotBlank() == true) {
+                                    SmallPill(text = details!!.duration, background = ObsidianSurfaceHigh, content = TextSecondary)
+                                }
+                                if (qualityTag.isNotBlank()) {
+                                    SmallPill(text = qualityTag, background = AmberGold.copy(alpha = 0.2f), content = AmberGold)
+                                }
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                onToggleBookmark(activeTitle, activePageUrl, sourceName) { saved ->
+                                    isBookmarked = saved
+                                }
+                            },
+                            modifier = Modifier.testTag("detail_bookmark_icon_button"),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(ObsidianSurfaceContainer)
+                                    .border(1.dp, ObsidianOutline, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                    contentDescription = stringResource(R.string.action_bookmark),
+                                    tint = if (isBookmarked) AmberGold else TextPrimary,
+                                    modifier = Modifier.size(20.dp),
+                                )
                             }
                         }
                     }
 
-                    // Prominent Netflix-style Play Button
+                    // Prominent Play Button
                     Button(
-                        onClick = {
-                            if (chosenStream != null) {
-                                launchNativeStream(chosenStream, effectiveServerIndex)
-                            } else if (isResolving) {
-                                onMessage("Checking fastest Auto Server…")
-                            } else {
-                                val target = defaultEmbedUrl
-                                if (target != null) {
-                                    webRendererCrashed = false
-                                    activeInlineEmbedUrl = target
-                                    showInlinePlayer = true
-                                    onMessage("Opening inline player inside CinePulse…")
-                                } else {
-                                    onMessage("No playable server found yet — try Refresh later")
-                                }
-                            }
-                        },
+                        onClick = { triggerPlay() },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = CinemaCoral,
                             contentColor = TextPrimary,
@@ -499,17 +599,20 @@ fun StreamDetailScreen(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = when {
-                                isResolving -> "Finding Best Server…"
-                                chosenStream != null && selectedServerMode == -1 -> "Play  •  Auto (${chosenStream.formatBadge})"
-                                chosenStream != null -> "Play  •  ${chosenStream.serverName}"
-                                else -> "Play in CinePulse"
+                                isResolving -> "Finding Best Stream…"
+                                chosenStream != null && selectedServerMode == -1 -> "Play Now  •  Auto (${chosenStream.formatBadge})"
+                                chosenStream != null -> "Play Now  •  ${chosenStream.serverName}"
+                                realEmbedUrl != null -> "Watch in CinePulse"
+                                else -> "Find Playable Server"
                             },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
 
-                    // Secondary Action Row: + My List | Refresh | Inline
+                    // Secondary Action Row: My List | Refresh | Inline
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -575,15 +678,12 @@ fun StreamDetailScreen(
                                 if (showInlinePlayer) {
                                     showInlinePlayer = false
                                     activeInlineEmbedUrl = null
+                                } else if (realEmbedUrl != null) {
+                                    webRendererCrashed = false
+                                    activeInlineEmbedUrl = realEmbedUrl
+                                    showInlinePlayer = true
                                 } else {
-                                    val target = defaultEmbedUrl
-                                    if (target != null) {
-                                        webRendererCrashed = false
-                                        activeInlineEmbedUrl = target
-                                        showInlinePlayer = true
-                                    } else {
-                                        onMessage("No playable server found yet — try Refresh later")
-                                    }
+                                    onMessage("No inline embed yet — tap Refresh to scan mirrors")
                                 }
                             },
                             shape = RoundedCornerShape(12.dp),
@@ -611,7 +711,7 @@ fun StreamDetailScreen(
                         }
                     }
 
-                    // Synopsis
+                    // Clean Synopsis
                     val synopsisText = details?.synopsis.orEmpty()
                     if (synopsisText.isNotBlank()) {
                         Text(
@@ -623,16 +723,82 @@ fun StreamDetailScreen(
                 }
             }
 
-            // Server Selector Card (Auto Best default + Manual Servers)
+            // MovieBox Metadata Info Card (Audio, Genres, Director, Released)
+            item(key = "moviebox_info_card") {
+                val genres = details?.genres.orEmpty()
+                val director = details?.director.orEmpty()
+                val released = details?.releaseDate.orEmpty()
+                if (audioOptions.isNotEmpty() || genres.isNotEmpty() || director.isNotBlank() || released.isNotBlank()) {
+                    Spacer(Modifier.height(14.dp))
+                    Surface(
+                        color = ObsidianSurfaceContainer,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp)
+                            .border(1.dp, ObsidianOutline.copy(alpha = 0.55f), RoundedCornerShape(16.dp)),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (audioOptions.isNotEmpty()) {
+                                MetadataRow(label = "AUDIO") {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        audioOptions.forEach { lang ->
+                                            SmallPill(
+                                                text = lang,
+                                                background = SkyBangla.copy(alpha = 0.16f),
+                                                content = SkyBangla,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (genres.isNotEmpty()) {
+                                MetadataRow(label = "GENRES") {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        genres.forEach { genre ->
+                                            SmallPill(
+                                                text = genre,
+                                                background = ObsidianSurfaceHigh,
+                                                content = TextPrimary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (director.isNotBlank()) {
+                                MetadataRow(label = "DIRECTOR") {
+                                    Text(director, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                                }
+                            }
+                            if (released.isNotBlank()) {
+                                MetadataRow(label = "RELEASED") {
+                                    Text(released, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Server Selector Card (Auto Best + Live Servers)
             item(key = "server_selector") {
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(14.dp))
                 Surface(
                     color = ObsidianSurfaceContainer,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .border(1.dp, ObsidianOutline.copy(alpha = 0.6f), RoundedCornerShape(16.dp)),
+                        .padding(horizontal = 18.dp)
+                        .border(1.dp, ObsidianOutline.copy(alpha = 0.55f), RoundedCornerShape(16.dp)),
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -648,10 +814,10 @@ fun StreamDetailScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Icon(Icons.Rounded.Dns, contentDescription = null, tint = AmberGold, modifier = Modifier.size(18.dp))
-                                Text("Server", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                Text("Servers", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                             }
                             if (isResolving) {
-                                Text("Checking speed…", style = MaterialTheme.typography.labelSmall, color = AmberGold)
+                                Text("Scanning mirrors…", style = MaterialTheme.typography.labelSmall, color = AmberGold)
                             } else if (chosenStream != null && selectedServerMode == -1) {
                                 val latency = if (chosenStream.latencyMs in 1..5000) " • ${chosenStream.latencyMs}ms" else ""
                                 Text(
@@ -668,7 +834,6 @@ fun StreamDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            // Auto (Best) Chip — ALWAYS default!
                             ServerChoiceChip(
                                 label = "Auto (Best)",
                                 sublabel = if (details?.bestAutoStream != null) {
@@ -718,7 +883,11 @@ fun StreamDetailScreen(
                         }
 
                         Text(
-                            text = "Auto (Best) checks live servers and switches automatically if any server drops.",
+                            text = if (directServers.isEmpty() && details?.embedPlayers.isNullOrEmpty() && !isResolving) {
+                                "No direct stream was returned yet. Tap Refresh to rescan mirrors or use a direct link from Home."
+                            } else {
+                                "Auto (Best) checks live servers and switches automatically if any server drops."
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = TextSecondary,
                         )
@@ -726,38 +895,121 @@ fun StreamDetailScreen(
                 }
             }
 
-            // Episodes / Qualities
-            val episodes = details?.episodes.orEmpty()
-            if (episodes.isNotEmpty()) {
+            // Seasons & Episodes (AnimeDekho / MovieBox style!)
+            val allEpisodes = details?.episodes.orEmpty()
+            if (allEpisodes.isNotEmpty()) {
                 item(key = "episodes") {
+                    val filteredEps = allEpisodes.filter { it.seasonLabel == selectedSeason }
+                        .ifEmpty { allEpisodes }
+                    val hasThumbs = filteredEps.any { it.thumbnailUrl.isNotBlank() }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 18.dp),
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Episodes & Qualities",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary,
+                            )
+                            Text(
+                                text = "${filteredEps.size} items",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                            )
+                        }
+                        if (seasons.size > 1) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(seasons) { s ->
+                                    val active = s == selectedSeason
+                                    Surface(
+                                        color = if (active) CinemaCoral else ObsidianSurfaceContainer,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { selectedSeason = s },
+                                    ) {
+                                        Text(
+                                            text = s,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = TextPrimary,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (hasThumbs) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                filteredEps.take(16).forEach { ep ->
+                                    EpisodeCardRow(
+                                        episode = ep,
+                                        isActive = ep.pageUrl == activePageUrl,
+                                        sourcePageUrl = activePageUrl,
+                                        onClick = {
+                                            activeTitle = if (ep.label.contains("episode", true) || ep.label.contains("ep", true)) {
+                                                "${SourceSyncEngine.displayTitle(initialTitle)} • ${ep.label}"
+                                            } else {
+                                                initialTitle
+                                            }
+                                            activePageUrl = ep.pageUrl
+                                        },
+                                    )
+                                }
+                            }
+                        } else {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                filteredEps.forEach { ep ->
+                                    EpisodeChip(
+                                        episode = ep,
+                                        isActive = ep.pageUrl == activePageUrl,
+                                        onClick = {
+                                            activeTitle = if (ep.label.contains("episode", true) || ep.label.contains("ep", true)) {
+                                                "${SourceSyncEngine.displayTitle(initialTitle)} • ${ep.label}"
+                                            } else {
+                                                initialTitle
+                                            }
+                                            activePageUrl = ep.pageUrl
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Cast Avatars Row (MovieBox / AnimeDekho style!)
+            val cast = details?.cast.orEmpty()
+            if (cast.isNotEmpty()) {
+                item(key = "cast_row") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp, bottom = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            text = "Episodes & Qualities",
-                            style = MaterialTheme.typography.titleMedium,
+                            text = "Cast",
+                            style = MaterialTheme.typography.titleLarge,
                             color = TextPrimary,
+                            modifier = Modifier.padding(horizontal = 18.dp),
                         )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 18.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            episodes.forEach { ep ->
-                                EpisodeChip(
-                                    episode = ep,
-                                    isActive = ep.pageUrl == activePageUrl,
-                                    onClick = {
-                                        activeTitle = if (ep.label.contains("episode", true) || ep.label.contains("ep", true)) {
-                                            "$initialTitle • ${ep.label}"
-                                        } else {
-                                            initialTitle
-                                        }
-                                        activePageUrl = ep.pageUrl
-                                    },
-                                )
+                            items(cast, key = { it.name }) { member ->
+                                CastAvatarItem(member = member)
                             }
                         }
                     }
@@ -777,10 +1029,10 @@ fun StreamDetailScreen(
                             text = "More Like This",
                             style = MaterialTheme.typography.titleLarge,
                             color = TextPrimary,
-                            modifier = Modifier.padding(horizontal = 20.dp),
+                            modifier = Modifier.padding(horizontal = 18.dp),
                         )
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = 20.dp),
+                            contentPadding = PaddingValues(horizontal = 18.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(relatedItems, key = { "rel_${it.id}" }) { rel ->
@@ -824,6 +1076,127 @@ fun StreamDetailScreen(
                         )
                     }
                 },
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetadataRow(
+    label: String,
+    content: @Composable () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.width(74.dp),
+        )
+        Box(modifier = Modifier.weight(1f)) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun CastAvatarItem(member: CastMember) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.width(68.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(58.dp)
+                .clip(CircleShape)
+                .background(ObsidianSurfaceHigh)
+                .border(1.dp, ObsidianOutline, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (member.photoUrl.isNotBlank()) {
+                AsyncImage(
+                    model = member.photoUrl,
+                    contentDescription = member.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Text(
+                    text = member.name.take(1).uppercase(),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = AmberGold,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+        Text(
+            text = member.name,
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary,
+            maxLines = 2,
+            textAlign = TextAlign.Center,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun EpisodeCardRow(
+    episode: ResolvedEpisode,
+    isActive: Boolean,
+    sourcePageUrl: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        color = if (isActive) CinemaCoral.copy(alpha = 0.2f) else ObsidianSurfaceContainer,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .border(1.dp, if (isActive) CinemaCoral else ObsidianOutline.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            CinemaPosterImage(
+                posterUrl = episode.thumbnailUrl,
+                sourcePageUrl = sourcePageUrl,
+                category = "Anime",
+                contentDescription = episode.label,
+                modifier = Modifier
+                    .width(96.dp)
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(8.dp)),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = episode.seasonLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CinemaCoral,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = episode.label,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = null,
+                tint = if (isActive) CinemaCoral else TextSecondary,
+                modifier = Modifier.size(24.dp),
             )
         }
     }

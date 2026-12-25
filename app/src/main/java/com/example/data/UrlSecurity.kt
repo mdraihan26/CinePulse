@@ -239,8 +239,9 @@ object UrlSecurity {
         "filemoon", "streamtape", "dood", "voe", "mixdrop", "mp4upload", "vidsrc",
         "vidplay", "megacloud", "rapid-cloud", "ok.ru", "sibnet", "abyss", "luluvid",
         "streamwish", "vidhide", "embedwish", "wishfast", "awish", "hubcloud",
-        "vcloud", "gdflix", "pixeldrain", "gofile", "fastdl", "filelions",
-        "moonplayer", "doodstream", "upstream", "vtube", "guccihide",
+        "hubdrive", "hubcdn", "hdstream4u", "vcloud", "gdflix", "pixeldrain",
+        "gofile", "fastdl", "filelions", "moonplayer", "doodstream", "upstream",
+        "vtube", "guccihide", "gamerxyt", "workers.dev", "r2.dev", "fsl",
     )
 
     fun isTrailerOrSocialEmbedUrl(url: String): Boolean {

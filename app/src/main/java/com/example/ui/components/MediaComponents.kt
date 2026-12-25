@@ -64,6 +64,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.MediaItemEntity
 import com.example.data.SourceSiteEntity
+import com.example.data.SourceSyncEngine
 import com.example.data.UrlSecurity
 import com.example.data.WatchHistoryEntity
 import com.example.ui.theme.AmberGold
@@ -354,7 +355,7 @@ fun MediaPosterCard(
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
-                    text = item.title,
+                    text = remember(item.title) { SourceSyncEngine.displayTitle(item.title) },
                     style = MaterialTheme.typography.titleSmall,
                     color = TextPrimary,
                     maxLines = 2,
@@ -426,6 +427,100 @@ fun TopTenPosterCard(
                 .width(136.dp)
                 .align(Alignment.TopEnd),
         )
+    }
+}
+
+/**
+ * MovieBox / AnimeDekho style widescreen card for "New Releases" and "Latest Episodes" shelves.
+ */
+@Composable
+fun WidescreenReleaseCard(
+    item: MediaItemEntity,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cleanTitle = remember(item.title) { SourceSyncEngine.displayTitle(item.title) }
+    Surface(
+        modifier = modifier
+            .width(248.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .border(1.dp, ObsidianOutline.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+            .testTag("wide_card_${item.id}"),
+        color = ObsidianSurfaceContainer,
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .background(ObsidianSurfaceHigh),
+            ) {
+                CinemaPosterImage(
+                    posterUrl = item.posterUrl,
+                    sourcePageUrl = item.pageUrl,
+                    category = item.category,
+                    contentDescription = cleanTitle,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, ObsidianBg.copy(alpha = 0.82f)),
+                            ),
+                        ),
+                )
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (item.qualityTag.isNotBlank()) {
+                        SmallPill(text = item.qualityTag, background = AmberGold.copy(alpha = 0.9f), content = ObsidianBg)
+                    }
+                    SmallPill(
+                        text = when {
+                            item.category == "Anime" -> "Anime"
+                            item.languageTag == "Dual Audio" -> "HI • EN"
+                            else -> item.languageTag.take(2).uppercase()
+                        },
+                        background = ObsidianBg.copy(alpha = 0.78f),
+                        content = TextPrimary,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(CinemaCoral.copy(alpha = 0.88f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(24.dp))
+                }
+            }
+            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                Text(
+                    text = cleanTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = buildString {
+                        append(if (item.category == "Series") "Web Series" else item.category)
+                        if (item.yearTag.isNotBlank()) append("  •  ${item.yearTag}")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 

@@ -100,6 +100,7 @@ jobs:
             echo "Generated fresh debug.keystore"
           fi
           ls -lh debug.keystore
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256|Owner" || true
 
       - name: Make gradlew executable
         run: chmod +x ./gradlew
@@ -108,7 +109,14 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Build installable APK
-        run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
+        run: |
+          APP_VERSION_CODE=$((10 + ${{ github.run_number }}))
+          APP_VERSION_NAME="1.0.${{ github.run_number }}"
+          echo "Building versionCode=$APP_VERSION_CODE versionName=$APP_VERSION_NAME"
+          ./gradlew :app:assembleDebug \
+            -PversionCode="$APP_VERSION_CODE" \
+            -PversionName="$APP_VERSION_NAME" \
+            --stacktrace --no-daemon
 
       - name: Package release APK asset
         shell: bash

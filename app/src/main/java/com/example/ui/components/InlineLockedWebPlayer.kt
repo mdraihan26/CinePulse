@@ -39,10 +39,18 @@ import java.io.ByteArrayInputStream
 private const val INLINE_STREAM_SNIFF_JS = """
 (function() {
   try {
+    var styleId = 'cp-clean-embed';
+    if (!document.getElementById(styleId)) {
+      var st = document.createElement('style');
+      st.id = styleId;
+      st.textContent = 'header, nav, footer, .site-header, .navbar, .topbar, .marquee, .carousel, .owl-carousel, .slider, .banner, .telegram, .tg-btn, .ads, .ad-box, .popunder, .sidebar, #comments, .comments-area { display:none !important; height:0 !important; visibility:hidden !important; } body, html { background:#000 !important; margin:0 !important; padding:0 !important; overflow:auto !important; }';
+      (document.head || document.documentElement).appendChild(st);
+    }
     var urls = [];
     var videos = document.querySelectorAll('video');
     for (var i = 0; i < videos.length; i++) {
       var v = videos[i];
+      v.scrollIntoView({behavior:'auto', block:'center'});
       var s = v.currentSrc || v.src || '';
       if (s && s.startsWith('http')) urls.push(s);
       var srcs = v.querySelectorAll('source[src]');
@@ -50,12 +58,20 @@ private const val INLINE_STREAM_SNIFF_JS = """
         if (srcs[j].src && srcs[j].src.startsWith('http')) urls.push(srcs[j].src);
       }
     }
-    var iframes = document.querySelectorAll('iframe');
-    for (var k = 0; k < iframes.length; k++) {
-      var f = iframes[k];
-      if (f.src && /embed|player|stream|vid|play/i.test(f.src)) {
-        f.scrollIntoView({behavior:'auto', block:'center'});
-        break;
+    if (videos.length === 0) {
+      var iframes = document.querySelectorAll('iframe');
+      for (var k = 0; k < iframes.length; k++) {
+        var f = iframes[k];
+        if (f.src && /embed|player|stream|vid|play/i.test(f.src) && !/youtube|youtu\.be|facebook|twitter|recaptcha/i.test(f.src)) {
+          f.style.position = 'fixed';
+          f.style.top = '0';
+          f.style.left = '0';
+          f.style.width = '100vw';
+          f.style.height = '100vh';
+          f.style.zIndex = '99999';
+          f.style.border = '0';
+          break;
+        }
       }
     }
     return JSON.stringify(urls.slice(0, 6));
