@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.History
@@ -73,6 +74,7 @@ fun LibraryScreen(
     onOpenHistory: (WatchHistoryEntity) -> Unit,
     onRemoveHistory: (String) -> Unit,
     onClearHistory: () -> Unit,
+    onClose: (() -> Unit)? = null,
     contentPadding: PaddingValues,
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -92,11 +94,28 @@ fun LibraryScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = "Your Library",
-                style = MaterialTheme.typography.headlineLarge,
-                color = TextPrimary,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (onClose != null) {
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier.testTag("library_back_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.action_back),
+                            tint = TextPrimary,
+                        )
+                    }
+                }
+                Text(
+                    text = "Your Library",
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = TextPrimary,
+                )
+            }
             if (selectedTab == 1 && watchHistory.isNotEmpty()) {
                 TextButton(
                     onClick = onClearHistory,

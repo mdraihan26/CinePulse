@@ -28,10 +28,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 enum class MainTab {
-    HOME,
-    EXPLORE,
+    MOVIE,
     ANIME,
-    LIBRARY,
+    SERIES,
 }
 
 data class BackgroundIndexTask(
@@ -94,8 +93,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val settings: StateFlow<UserSettings> = repository.settingsStore.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserSettings())
 
-    private val _selectedTab = MutableStateFlow(MainTab.HOME)
+    private val _selectedTab = MutableStateFlow(MainTab.MOVIE)
     val selectedTab: StateFlow<MainTab> = _selectedTab.asStateFlow()
+
+    private val _showLibrarySheet = MutableStateFlow(false)
+    val showLibrarySheet: StateFlow<Boolean> = _showLibrarySheet.asStateFlow()
 
     private val _activeFilter = MutableStateFlow("All")
     val activeFilter: StateFlow<String> = _activeFilter.asStateFlow()
@@ -187,6 +189,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectTab(tab: MainTab) {
+        if (_selectedTab.value != tab) {
+            _activeFilter.value = "All"
+        }
         _selectedTab.value = tab
         if (tab == MainTab.ANIME && mediaItems.value.none {
                 it.sourceId == com.example.data.DefaultSources.PRIMARY_ANIME_SOURCE_ID || it.category.equals("Anime", true)
@@ -194,6 +199,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ) {
             refreshAnimeCatalog()
         }
+    }
+
+    fun setShowLibrarySheet(show: Boolean) {
+        _showLibrarySheet.value = show
     }
 
     fun setFilter(filter: String) {
@@ -218,6 +227,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.markMediaOpened(item)
         }
         val allUrls = collectMatchingSourceUrls(item.title, item.pageUrl)
+        val resolvedCategory = when {
+            item.sourceId == com.example.data.DefaultSources.PRIMARY_ANIME_SOURCE_ID ||
+                item.category.equals("Anime", true) ||
+                item.pageUrl.contains("yomi.", true) -> "Anime"
+            item.category.equals("Series", true) ||
+                item.pageUrl.contains("/series/", true) ||
+                item.pageUrl.contains("/tv/", true) ||
+                Regex("(?i)\\b(season\\s*\\d*|s\\d{1,2}\\s*(ep|e)\\d{1,2}|web[- ]?series|complete season)\\b").containsMatchIn(item.title) -> "Series"
+            else -> "Movie"
+        }
         pushOverlay(
             OverlayScreen.Detail(
                 title = item.title,
@@ -228,7 +247,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 languageTag = item.languageTag,
                 qualityTag = item.qualityTag,
                 yearTag = item.yearTag,
-                categoryTag = item.category.ifBlank { "Movie" },
+                categoryTag = resolvedCategory,
             ),
         )
     }

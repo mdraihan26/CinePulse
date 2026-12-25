@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,6 +70,7 @@ fun AnimeScreen(
     onRefreshAnime: () -> Unit,
     onOpenMedia: (MediaItemEntity) -> Unit,
     onToggleBookmark: (MediaItemEntity) -> Unit,
+    onOpenLibrary: () -> Unit = {},
     contentPadding: PaddingValues,
 ) {
     var activeFilter by remember { mutableStateOf("All") }
@@ -160,26 +162,48 @@ fun AnimeScreen(
                             Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = RoseAnime)
                             Text("Anime Zone", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold, color = TextPrimary)
                         }
-                        IconButton(
-                            onClick = onRefreshAnime,
-                            enabled = !isSyncing,
-                            modifier = Modifier.testTag("anime_refresh_button"),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(RoseAnime.copy(alpha = 0.9f)),
-                                contentAlignment = Alignment.Center,
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = onOpenLibrary,
+                                modifier = Modifier.testTag("anime_library_button"),
                             ) {
-                                if (isSyncing) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                        color = ObsidianBg,
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(ObsidianSurfaceContainer.copy(alpha = 0.85f))
+                                        .border(1.dp, ObsidianOutline.copy(alpha = 0.7f), CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.BookmarkBorder,
+                                        contentDescription = "My List",
+                                        tint = TextPrimary,
+                                        modifier = Modifier.size(18.dp),
                                     )
-                                } else {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh anime", tint = ObsidianBg, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            IconButton(
+                                onClick = onRefreshAnime,
+                                enabled = !isSyncing,
+                                modifier = Modifier.testTag("anime_refresh_button"),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(RoseAnime.copy(alpha = 0.9f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (isSyncing) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = ObsidianBg,
+                                        )
+                                    } else {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh anime", tint = ObsidianBg, modifier = Modifier.size(18.dp))
+                                    }
                                 }
                             }
                         }

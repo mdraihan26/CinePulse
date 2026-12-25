@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Link
@@ -93,7 +94,7 @@ private data class HomeFilterChipSpec(
 /**
  * Separate renamed collection pills (no OTT logo cards ever appear inside the movie grid!).
  */
-private val HOME_FILTER_CHIPS = listOf(
+private val MOVIE_FILTER_CHIPS = listOf(
     HomeFilterChipSpec(id = "All", label = "Latest"),
     HomeFilterChipSpec(id = "Originals", label = "Originals", dotLetter = "O", dotColor = CinemaCoral),
     HomeFilterChipSpec(id = "PrimePicks", label = "Prime Picks", dotLetter = "P", dotColor = SkyBangla),
@@ -101,12 +102,36 @@ private val HOME_FILTER_CHIPS = listOf(
     HomeFilterChipSpec(id = "Classic", label = "Classics", dotLetter = "C", dotColor = AmberGold),
     HomeFilterChipSpec(id = "English", label = "Hollywood"),
     HomeFilterChipSpec(id = "Hindi", label = "Bollywood"),
-    HomeFilterChipSpec(id = "Anime", label = "Anime"),
     HomeFilterChipSpec(id = "Bangla", label = "Bangla"),
-    HomeFilterChipSpec(id = "Series", label = "Series"),
     HomeFilterChipSpec(id = "4K", label = "4K UHD"),
     HomeFilterChipSpec(id = "Top 10", label = "Top 10"),
 )
+
+private val SERIES_FILTER_CHIPS = listOf(
+    HomeFilterChipSpec(id = "All", label = "Latest"),
+    HomeFilterChipSpec(id = "HotPicks", label = "Trending", dotLetter = "T", dotColor = CinemaCoral),
+    HomeFilterChipSpec(id = "English", label = "Hollywood"),
+    HomeFilterChipSpec(id = "Hindi", label = "Bollywood"),
+    HomeFilterChipSpec(id = "Bangla", label = "Bangla"),
+    HomeFilterChipSpec(id = "4K", label = "4K UHD"),
+    HomeFilterChipSpec(id = "Top 10", label = "Top 10"),
+)
+
+private val SERIES_TITLE_REGEX = Regex("(?i)\\b(season\\s*\\d*|s\\d{1,2}\\s*(ep|e)?\\d{1,2}|web[- ]?series|complete season|full season|miniseries|mini[- ]series|episode\\s*\\d+|ep\\s*\\d+)\\b")
+
+private fun isAnimeCatalogItem(item: MediaItemEntity): Boolean =
+    item.sourceId == com.example.data.DefaultSources.PRIMARY_ANIME_SOURCE_ID ||
+        item.category.equals("Anime", true) ||
+        item.pageUrl.contains("yomi.", true)
+
+private fun isSeriesCatalogItem(item: MediaItemEntity): Boolean =
+    !isAnimeCatalogItem(item) && (
+        item.category.equals("Series", true) ||
+            item.pageUrl.contains("/series/", true) ||
+            item.pageUrl.contains("/tv/", true) ||
+            item.pageUrl.contains("/show/", true) ||
+            SERIES_TITLE_REGEX.containsMatchIn(item.title)
+        )
 
 /**
  * Clean MovieBox / HDPlay4u style Home interface:
@@ -126,6 +151,8 @@ fun HomeScreen(
     isSearchingOnline: Boolean = false,
     isSyncingAll: Boolean,
     adShieldEnabled: Boolean,
+    catalogMode: String = "Movie",
+    onOpenLibrary: () -> Unit = {},
     onSelectFilter: (String) -> Unit,
     onSearchQueryChange: (String) -> Unit = {},
     onSearchOnline: (String) -> Unit = {},
@@ -137,9 +164,18 @@ fun HomeScreen(
     onOpenHistory: (WatchHistoryEntity) -> Unit,
     contentPadding: PaddingValues,
 ) {
-    // Defense-in-depth: never let any platform/OTT logo title sneak into Home shelves or grid
-    val baseItems = remember(mediaItems) {
-        mediaItems.filterNot { SourceSyncEngine.isPlatformLogoTitle(it.title) }
+    val isSeriesMode = catalogMode.equals("Series", ignoreCase = true)
+    val filterChips = remember(isSeriesMode) {
+        if (isSeriesMode) SERIES_FILTER_CHIPS else MOVIE_FILTER_CHIPS
+    }
+
+    // Strictly separate Movie vs Series vs Anime catalogs with zero platform logos
+    val baseItems = remember(mediaItems, isSeriesMode) {
+        mediaItems.filter { item ->
+            if (SourceSyncEngine.isPlatformLogoTitle(item.title)) return@filter false
+            if (isAnimeCatalogItem(item)) return@filter false
+            if (isSeriesMode) isSeriesCatalogItem(item) else !isSeriesCatalogItem(item)
+        }
     }
 
     val topTenItems = remember(baseItems) {
@@ -157,13 +193,6 @@ fun HomeScreen(
             it.languageTag.equals("Hindi", true) ||
                 it.languageTag.equals("Dual Audio", true) ||
                 it.title.contains("Hindi", true)
-        }
-    }
-
-    val animeItems = remember(baseItems) {
-        baseItems.filter {
-            it.category.equals("Anime", true) ||
-                it.title.contains("Anime", true)
         }
     }
 
@@ -229,10 +258,8 @@ fun HomeScreen(
             "Top 10" -> topTenItems
             "4K" -> fourKItems
             "Hindi" -> hindiMovies
-            "Anime" -> animeItems
             "Bangla" -> banglaMovies
             "English" -> englishMovies
-            "Series" -> seriesItems
             "New" -> baseItems.filter { it.isNew }
             else -> baseItems
         }
@@ -255,8 +282,9 @@ fun HomeScreen(
     }
 
     val gridRows3 = remember(filteredMedia) { filteredMedia.chunked(3) }
-    val activeChipLabel = remember(activeFilter) {
-        HOME_FILTER_CHIPS.firstOrNull { it.id == activeFilter }?.label ?: "Now playing"
+    val activeChipLabel = remember(activeFilter, filterChips, isSeriesMode) {
+        filterChips.firstOrNull { it.id == activeFilter }?.label
+            ?: if (isSeriesMode) "Web Series" else "Now playing"
     }
     val showWideNewReleases = activeFilter == "All" && trimmedQuery.isBlank() && newReleasesWide.isNotEmpty()
     val showExtraShelves = activeFilter == "All" && trimmedQuery.isBlank() && baseItems.isNotEmpty()
@@ -300,7 +328,7 @@ fun HomeScreen(
                         )
                     }
                     Text(
-                        text = stringResource(R.string.app_name),
+                        text = if (isSeriesMode) "Series" else "Movies",
                         fontSize = 21.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = TextPrimary,
@@ -308,6 +336,26 @@ fun HomeScreen(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onOpenLibrary,
+                        modifier = Modifier.testTag("home_library_button"),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(ObsidianSurfaceContainer)
+                                .border(0.8.dp, ObsidianOutline, RoundedCornerShape(10.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.BookmarkBorder,
+                                contentDescription = stringResource(R.string.nav_library),
+                                tint = AmberGold,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = onPickLocalVideo,
                         modifier = Modifier.testTag("home_local_video_button"),
@@ -456,7 +504,7 @@ fun HomeScreen(
                 contentPadding = PaddingValues(horizontal = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(HOME_FILTER_CHIPS, key = { it.id }) { spec ->
+                items(filterChips, key = { it.id }) { spec ->
                     val selected = spec.id == activeFilter
                     Surface(
                         color = if (selected) ObsidianSurfaceHigh else ObsidianSurfaceContainer,
@@ -572,7 +620,7 @@ fun HomeScreen(
             ) {
                 Text(
                     text = if (activeFilter == "All" && trimmedQuery.isBlank()) {
-                        "Now playing"
+                        if (isSeriesMode) "All Web Series" else "Now playing"
                     } else if (trimmedQuery.isNotBlank()) {
                         "Results for \"$trimmedQuery\""
                     } else {
@@ -727,23 +775,10 @@ fun HomeScreen(
                 }
             }
 
-            if (animeItems.isNotEmpty()) {
-                item(key = "shelf_anime") {
-                    HorizontalMediaShelf(
-                        title = "Anime Zone",
-                        accent = RoseAnime,
-                        items = animeItems.take(14),
-                        onSeeAll = { onSelectFilter("Anime") },
-                        onOpenMedia = onOpenMedia,
-                        onToggleBookmark = onToggleBookmark,
-                    )
-                }
-            }
-
             if (banglaMovies.isNotEmpty()) {
                 item(key = "shelf_bangla") {
                     HorizontalMediaShelf(
-                        title = "Bangla Movies",
+                        title = if (isSeriesMode) "Bangla Series" else "Bangla Movies",
                         accent = SkyBangla,
                         items = banglaMovies.take(14),
                         onSeeAll = { onSelectFilter("Bangla") },
@@ -756,7 +791,7 @@ fun HomeScreen(
             if (hindiMovies.isNotEmpty()) {
                 item(key = "shelf_hindi") {
                     HorizontalMediaShelf(
-                        title = "Bollywood & Hindi",
+                        title = if (isSeriesMode) "Hindi Web Series" else "Bollywood & Hindi",
                         accent = AmberGold,
                         items = hindiMovies.take(14),
                         onSeeAll = { onSelectFilter("Hindi") },
@@ -769,23 +804,10 @@ fun HomeScreen(
             if (englishMovies.isNotEmpty()) {
                 item(key = "shelf_english") {
                     HorizontalMediaShelf(
-                        title = "Hollywood & English",
+                        title = if (isSeriesMode) "English TV Shows" else "Hollywood & English",
                         accent = EmeraldLive,
                         items = englishMovies.take(14),
                         onSeeAll = { onSelectFilter("English") },
-                        onOpenMedia = onOpenMedia,
-                        onToggleBookmark = onToggleBookmark,
-                    )
-                }
-            }
-
-            if (seriesItems.isNotEmpty()) {
-                item(key = "shelf_series") {
-                    HorizontalMediaShelf(
-                        title = "Web Series & Shows",
-                        accent = CinemaCoral,
-                        items = seriesItems.take(14),
-                        onSeeAll = { onSelectFilter("Series") },
                         onOpenMedia = onOpenMedia,
                         onToggleBookmark = onToggleBookmark,
                     )

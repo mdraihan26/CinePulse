@@ -64,6 +64,7 @@ import com.example.data.ResolvedStream
 import com.example.data.SourceSyncEngine
 import com.example.data.UrlSecurity
 import com.example.ui.components.CinemaPosterImage
+import com.example.ui.components.CleanIsolatedEmbedPlayer
 import com.example.ui.components.CompactMovieGridCard
 import com.example.ui.components.EpisodeControlBar
 import com.example.ui.components.EpisodesGridCard
@@ -130,9 +131,13 @@ fun StreamDetailScreen(
     var selectedSeason by remember { mutableStateOf("Season 1") }
     var stickyEpisodes by remember(initialPageUrl) { mutableStateOf<List<ResolvedEpisode>>(emptyList()) }
     var activeEpisodeLabel by remember(initialPageUrl) { mutableStateOf("") }
+    var fallbackEmbed by remember(initialPageUrl) { mutableStateOf<Pair<String, String>?>(null) }
     var isBookmarked by remember { mutableStateOf(false) }
     var resolveTrigger by remember { mutableIntStateOf(0) }
     var autoPlaySignal by remember { mutableIntStateOf(0) }
+
+    val isMovieOnly = categoryTag.equals("Movie", ignoreCase = true) &&
+        !activePageUrl.contains("yomi.", ignoreCase = true)
 
     val cleanDisplayTitle = remember(activeTitle) { SourceSyncEngine.displayTitle(activeTitle) }
     val activePoster = details?.posterUrl?.takeIf { it.isNotBlank() } ?: initialPosterUrl
@@ -151,8 +156,10 @@ fun StreamDetailScreen(
         list.distinct()
     }
 
-    val displayEpisodes = remember(details, stickyEpisodes) {
-        if ((details?.episodes?.size ?: 0) >= stickyEpisodes.size) details?.episodes.orEmpty() else stickyEpisodes
+    val displayEpisodes = remember(details, stickyEpisodes, isMovieOnly) {
+        if (isMovieOnly) emptyList()
+        else if ((details?.episodes?.size ?: 0) >= stickyEpisodes.size) details?.episodes.orEmpty()
+        else stickyEpisodes
     }
 
     val seasons = remember(displayEpisodes) {
@@ -175,6 +182,7 @@ fun StreamDetailScreen(
         isResolving = true
         isSniffing = false
         streamUnavailable = false
+        fallbackEmbed = null
         resolvedQueue = emptyList()
         activeStreamIndex = 0
         sniffCandidates = emptyList()
@@ -187,7 +195,7 @@ fun StreamDetailScreen(
 
         val resolved = DirectStreamResolver.resolveWithAutoMirrorSearch(candidateUrls, activeTitle)
         details = resolved
-        if (resolved.episodes.size >= stickyEpisodes.size && resolved.episodes.isNotEmpty()) {
+        if (!isMovieOnly && resolved.episodes.size >= stickyEpisodes.size && resolved.episodes.isNotEmpty()) {
             stickyEpisodes = resolved.episodes
         }
         isResolving = false
@@ -200,17 +208,22 @@ fun StreamDetailScreen(
             val queue = (resolved.sniffQueueUrls + candidateUrls)
                 .filter { UrlSecurity.isSafeHttpUrl(it) && !UrlSecurity.isAdOrPopupUrl(it) && !UrlSecurity.isTrailerOrSocialEmbedUrl(it) }
                 .distinct()
-                .take(3)
+                .take(4)
             if (queue.isNotEmpty()) {
                 sniffCandidates = queue
                 isSniffing = true
             } else {
-                streamUnavailable = true
+                val firstEmbed = resolved.embedPlayers.firstOrNull { !UrlSecurity.isCatalogWebsiteHost(it.url) }
+                if (firstEmbed != null) {
+                    fallbackEmbed = firstEmbed.url to firstEmbed.referer
+                } else {
+                    streamUnavailable = true
+                }
             }
         }
     }
 
-    // Silent automatic failover when a stream fails — zero manual server UI!
+    // Silent automatic failover when a stream fails — tries next stream, then sniffer, then isolated embed!
     fun handleStreamFailed() {
         val nextIdx = activeStreamIndex + 1
         if (nextIdx < resolvedQueue.size) {
@@ -220,19 +233,29 @@ fun StreamDetailScreen(
             val fallbackQueue = (details?.sniffQueueUrls.orEmpty() + listOf(activePageUrl))
                 .filter { UrlSecurity.isSafeHttpUrl(it) && !UrlSecurity.isAdOrPopupUrl(it) && !UrlSecurity.isTrailerOrSocialEmbedUrl(it) }
                 .distinct()
-                .take(3)
+                .take(4)
             if (fallbackQueue.isNotEmpty()) {
                 resolvedQueue = emptyList()
                 activeStreamIndex = 0
                 sniffCandidates = fallbackQueue
                 isSniffing = true
             } else {
+                val firstEmbed = details?.embedPlayers?.firstOrNull { !UrlSecurity.isCatalogWebsiteHost(it.url) }
+                if (firstEmbed != null) {
+                    fallbackEmbed = firstEmbed.url to firstEmbed.referer
+                } else {
+                    resolvedQueue = emptyList()
+                    streamUnavailable = true
+                }
+            }
+        } else {
+            val firstEmbed = details?.embedPlayers?.firstOrNull { !UrlSecurity.isCatalogWebsiteHost(it.url) }
+            if (firstEmbed != null) {
+                fallbackEmbed = firstEmbed.url to firstEmbed.referer
+            } else {
                 resolvedQueue = emptyList()
                 streamUnavailable = true
             }
-        } else {
-            resolvedQueue = emptyList()
-            streamUnavailable = true
         }
     }
 
@@ -244,28 +267,6 @@ fun StreamDetailScreen(
             .background(ObsidianBg)
             .testTag("stream_detail_screen"),
     ) {
-        // Completely invisible (1x1px, alpha 0) background stream sniffer — NEVER visible to user!
-        if (isSniffing && sniffCandidates.isNotEmpty()) {
-            HiddenStreamSniffer(
-                candidateUrls = sniffCandidates,
-                initialReferer = UrlSecurity.extractOrigin(activePageUrl),
-                adShieldEnabled = adShieldEnabled,
-                onStreamCaptured = { captured ->
-                    isSniffing = false
-                    streamUnavailable = false
-                    resolvedQueue = listOf(captured) + resolvedQueue.filterNot { it.url == captured.url }
-                    activeStreamIndex = 0
-                    autoPlaySignal++
-                },
-                onExhausted = {
-                    isSniffing = false
-                    if (resolvedQueue.isEmpty()) {
-                        streamUnavailable = true
-                    }
-                },
-            )
-        }
-
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -274,38 +275,98 @@ fun StreamDetailScreen(
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // 1. Clean 16:9 Native Direct Player Card (plays directly in CinePulse!)
+            // 1. Clean 16:9 Direct Player Card (with full-viewport HiddenStreamSniffer behind poster!)
             item(key = "inline_player_card") {
-                InlineMoviePlayerCard(
-                    title = cleanDisplayTitle,
-                    yearTag = yearTag,
-                    audioOptions = audioOptions,
-                    durationLabel = details?.duration.orEmpty(),
-                    posterUrl = activePoster,
-                    activePageUrl = activePageUrl,
-                    categoryTag = categoryTag,
-                    isLoadingStream = isResolving || isSniffing,
-                    streamUnavailable = streamUnavailable,
-                    activeDirectStream = currentStream,
-                    autoPlaySignal = autoPlaySignal,
-                    onBack = onClose,
-                    onRetry = { resolveTrigger++ },
-                    onStreamFailed = { handleStreamFailed() },
-                    onOpenFullscreen = { stream, _ ->
-                        onLaunchNativePlayer(
-                            stream.url,
-                            cleanDisplayTitle,
-                            activePageUrl,
-                            activePoster,
-                            "",
-                            stream.referer,
-                            SourceSyncEngine.MOBILE_USER_AGENT,
-                            resolvedQueue,
-                            activeStreamIndex,
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    // Background sniffer has REAL 16:9 dimensions behind opaque player so Chromium never throttles lazy iframes
+                    if (isSniffing && sniffCandidates.isNotEmpty() && fallbackEmbed == null) {
+                        HiddenStreamSniffer(
+                            candidateUrls = sniffCandidates,
+                            initialReferer = UrlSecurity.extractOrigin(activePageUrl),
+                            adShieldEnabled = adShieldEnabled,
+                            modifier = Modifier.matchParentSize(),
+                            onStreamCaptured = { captured ->
+                                isSniffing = false
+                                streamUnavailable = false
+                                fallbackEmbed = null
+                                resolvedQueue = listOf(captured) + resolvedQueue.filterNot { it.url == captured.url }
+                                activeStreamIndex = 0
+                                autoPlaySignal++
+                            },
+                            onEmbedDiscovered = { embedUrl, ref ->
+                                isSniffing = false
+                                if (resolvedQueue.isEmpty()) {
+                                    streamUnavailable = false
+                                    fallbackEmbed = embedUrl to ref
+                                }
+                            },
+                            onEpisodesDiscovered = { foundEps ->
+                                if (!isMovieOnly && foundEps.size > stickyEpisodes.size) {
+                                    stickyEpisodes = foundEps
+                                }
+                            },
+                            onExhausted = {
+                                isSniffing = false
+                                val firstEmbed = details?.embedPlayers?.firstOrNull { !UrlSecurity.isCatalogWebsiteHost(it.url) }
+                                if (resolvedQueue.isEmpty()) {
+                                    if (firstEmbed != null) {
+                                        fallbackEmbed = firstEmbed.url to firstEmbed.referer
+                                    } else {
+                                        streamUnavailable = true
+                                    }
+                                }
+                            },
                         )
-                    },
-                    onMessage = onMessage,
-                )
+                    }
+
+                    val activeEmbed = fallbackEmbed
+                    if (activeEmbed != null && currentStream == null) {
+                        CleanIsolatedEmbedPlayer(
+                            embedUrl = activeEmbed.first,
+                            referer = activeEmbed.second,
+                            adShieldEnabled = adShieldEnabled,
+                            onBack = onClose,
+                            onDirectStreamSniffed = { captured ->
+                                fallbackEmbed = null
+                                streamUnavailable = false
+                                resolvedQueue = listOf(captured)
+                                activeStreamIndex = 0
+                                autoPlaySignal++
+                            },
+                        )
+                    } else {
+                        InlineMoviePlayerCard(
+                            title = cleanDisplayTitle,
+                            yearTag = yearTag,
+                            audioOptions = audioOptions,
+                            durationLabel = details?.duration.orEmpty(),
+                            posterUrl = activePoster,
+                            activePageUrl = activePageUrl,
+                            categoryTag = categoryTag,
+                            isLoadingStream = isResolving || isSniffing,
+                            streamUnavailable = streamUnavailable,
+                            activeDirectStream = currentStream,
+                            autoPlaySignal = autoPlaySignal,
+                            onBack = onClose,
+                            onRetry = { resolveTrigger++ },
+                            onStreamFailed = { handleStreamFailed() },
+                            onOpenFullscreen = { stream, _ ->
+                                onLaunchNativePlayer(
+                                    stream.url,
+                                    cleanDisplayTitle,
+                                    activePageUrl,
+                                    activePoster,
+                                    "",
+                                    stream.referer,
+                                    SourceSyncEngine.MOBILE_USER_AGENT,
+                                    resolvedQueue,
+                                    activeStreamIndex,
+                                )
+                            },
+                            onMessage = onMessage,
+                        )
+                    }
+                }
             }
 
             // 1b. Sleek Episode Control Bar (< Prev | Next >) directly below the player for Anime & Series

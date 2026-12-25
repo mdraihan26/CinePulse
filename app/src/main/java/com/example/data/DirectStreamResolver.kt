@@ -452,8 +452,17 @@ object DirectStreamResolver {
                 )
             }
 
-            // 3.5 Anime / Series Episode List (.episodelist, .eplister, .episodes, yomi.to /watch/<slug>/<ep>)
-            doc.select(".episodelist a[href], .eplister a[href], .episodes a[href], .season-episodes a[href], .listing-ep a[href], a[href*='/watch/']").forEach { epEl ->
+            // 3.5 Anime / Series Episode List (strictly scoped — never grabs unrelated movie cards!)
+            val yomiBaseSlug = if (safePage.contains("yomi.", true)) {
+                Regex("""(https?://[^/]+/watch/[^/]+?)(?:/(\d+))?/?(?:\?.*)?$""").find(safePage)?.groupValues?.getOrNull(1)
+            } else null
+
+            val epCss = if (yomiBaseSlug != null) {
+                ".episodelist a[href], .eplister a[href], .episodes a[href], .season-episodes a[href], a[href*='/watch/']"
+            } else {
+                ".episodelist a[href], .eplister a[href], .episodes a[href], .season-episodes a[href], .listing-ep a[href]"
+            }
+            doc.select(epCss).forEach { epEl ->
                 if (episodeList.size >= 500) return@forEach
                 val epUrl = resolveAbsUrl(epEl.attr("abs:href").ifBlank { epEl.attr("href") }, safePage) ?: return@forEach
                 if (UrlSecurity.isAdOrPopupUrl(epUrl) || UrlSecurity.isJunkCatalogLink(epUrl)) return@forEach
@@ -461,15 +470,13 @@ object DirectStreamResolver {
                     ?.ifBlank { epEl.text() }
                     ?: epEl.text()
                 val cleanEp = epLabel.replace(Regex("\\s+"), " ").trim().take(48)
-                val isNumericWatchEp = safePage.contains("yomi.", true) &&
-                    Regex("""/watch/[^/]+/\d+/?$""").containsMatchIn(epUrl) &&
-                    Regex("""^\d{1,4}$""").matches(cleanEp)
-                if (cleanEp.isBlank() || (!isNumericWatchEp && cleanEp.length < 2)) return@forEach
-                if (epEl.attr("href").contains("/watch/", true) && !isNumericWatchEp &&
-                    !epUrl.contains(Regex("""/watch/[^/]+/\d+"""))
-                ) {
+                val isNumericWatchEp = yomiBaseSlug != null &&
+                    epUrl.startsWith("$yomiBaseSlug/", ignoreCase = true) &&
+                    Regex("""/(\d{1,4})/?$""").containsMatchIn(epUrl)
+                if (yomiBaseSlug != null && epEl.attr("href").contains("/watch/", true) && !isNumericWatchEp) {
                     return@forEach
                 }
+                if (cleanEp.isBlank() || (!isNumericWatchEp && cleanEp.length < 2)) return@forEach
                 val thumb = epEl.selectFirst("img")?.let { img ->
                     resolveAbsUrl(
                         img.attr("data-src").ifBlank { img.attr("data-lazy-src") }.ifBlank { img.attr("src") },
@@ -478,7 +485,8 @@ object DirectStreamResolver {
                 }.orEmpty()
                 val seasonMatch = Regex("(?i)(?:season\\s*(\\d+)|s(\\d+))").find(cleanEp)
                 val sNum = seasonMatch?.groupValues?.getOrNull(1)?.ifBlank { seasonMatch.groupValues.getOrNull(2).orEmpty() }
-                val finalLabel = if (isNumericWatchEp) "EP $cleanEp" else cleanEp
+                val epNumFromUrl = if (isNumericWatchEp) Regex("""/(\d{1,4})/?$""").find(epUrl)?.groupValues?.getOrNull(1) else null
+                val finalLabel = if (!epNumFromUrl.isNullOrBlank()) "EP $epNumFromUrl" else cleanEp
                 episodeList.putIfAbsent(
                     epUrl,
                     ResolvedEpisode(
@@ -491,14 +499,12 @@ object DirectStreamResolver {
             }
 
             // Synthesize full numbered episode range for yomi.to watch pages (e.g. "EP 1 / 500")
-            if (safePage.contains("yomi.", true)) {
-                val slugMatch = Regex("""(https?://[^/]+/watch/[^/]+?)(?:/(\d+))?/?(?:\?.*)?$""").find(safePage)
+            if (yomiBaseSlug != null) {
                 val totalMatch = Regex("""(?i)\bEP\s*\d+\s*/\s*(\d{1,4})\b""").find(fullText)
-                val baseWatch = slugMatch?.groupValues?.getOrNull(1)
                 val totalEps = totalMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceIn(1, 500) ?: 0
-                if (!baseWatch.isNullOrBlank() && totalEps > episodeList.size) {
+                if (totalEps > episodeList.size) {
                     for (epNum in 1..totalEps) {
-                        val epUrl = "$baseWatch/$epNum"
+                        val epUrl = "$yomiBaseSlug/$epNum"
                         episodeList.putIfAbsent(
                             epUrl,
                             ResolvedEpisode(
@@ -512,8 +518,8 @@ object DirectStreamResolver {
                 }
             }
 
-            // 4. Episode / Part / Quality / Server links (also follow up to 2 hops on cloud wrappers!)
-            val epRegex = Regex("(?i)(episode|ep\\s*\\d+|s\\d+\\s*e\\d+|part\\s*\\d+|season\\s*\\d+|480p|720p|1080p|4k|watch now|play now|server\\s*\\d+)")
+            // 4. Genuine Episode / Part links + external server hop candidates (NEVER match 4K/1080p/Watch Now movie cards!)
+            val epRegex = Regex("(?i)\\b(episode\\s*\\d+|ep\\s*\\d+|s\\d{1,2}\\s*e\\d{1,2}|part\\s*\\d+)\\b")
             val externalServerHints = listOf(
                 "hubcloud", "hubdrive", "hubcdn", "vcloud", "gdflix", "hdstream4u",
                 "streamwish", "strwish", "vidhide", "filemoon", "streamtape", "dood", "voe",
@@ -525,7 +531,6 @@ object DirectStreamResolver {
             val directButtonTextRegex = Regex("(?i)(instant|10gbps|fsl|pixelserver|direct|watch online|play now|cloud download|download here)")
             val serverHopCandidates = LinkedHashSet<String>()
             doc.select("a[href]").forEach { anchor ->
-                if (episodeList.size >= 30) return@forEach
                 val text = anchor.text().replace(Regex("\\s+"), " ").trim()
                 val rawHref = anchor.attr("abs:href").ifBlank { anchor.attr("href") }
                 val abs = resolveAbsUrl(rawHref, safePage) ?: return@forEach
@@ -555,7 +560,7 @@ object DirectStreamResolver {
                     serverHopCandidates.add(abs)
                 }
 
-                if (text.length in 3..58 && epRegex.containsMatchIn(text) &&
+                if (episodeList.size < 60 && text.length in 3..58 && epRegex.containsMatchIn(text) &&
                     UrlSecurity.isSameSite(abs, safePage) && !UrlSecurity.isJunkCatalogLink(abs)
                 ) {
                     val thumb = anchor.selectFirst("img")?.let { img ->

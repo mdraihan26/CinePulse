@@ -65,11 +65,11 @@ private val EpisodeAccent = Color(0xFF8B7CFF)
 private fun extractEpisodeNumber(ep: ResolvedEpisode, fallbackIndex: Int): Int {
     val fromLabel = Regex("""(?i)(?:ep|episode|e)\s*0*(\d{1,4})""").find(ep.label)
         ?.groupValues?.getOrNull(1)?.toIntOrNull()
-    if (fromLabel != null && fromLabel > 0) return fromLabel
+    if (fromLabel != null && fromLabel in 1..1500) return fromLabel
     val pureNum = ep.label.trim().toIntOrNull()
-    if (pureNum != null && pureNum > 0) return pureNum
+    if (pureNum != null && pureNum in 1..1500) return pureNum
     val fromUrl = Regex("""/(\d{1,4})/?$""").find(ep.pageUrl)?.groupValues?.getOrNull(1)?.toIntOrNull()
-    if (fromUrl != null && fromUrl > 0) return fromUrl
+    if (fromUrl != null && fromUrl in 1..1500) return fromUrl
     return fallbackIndex + 1
 }
 

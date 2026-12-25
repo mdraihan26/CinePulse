@@ -14,7 +14,6 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -26,29 +25,99 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.DeviceEnv
+import com.example.data.ResolvedEpisode
 import com.example.data.ResolvedStream
 import com.example.data.SourceSyncEngine
 import com.example.data.UrlSecurity
 import kotlinx.coroutines.delay
+import org.json.JSONArray
 import java.io.ByteArrayInputStream
+
+private const val HOOK_NETWORK_JS = """
+(function() {
+  if (window.__cpHooked) return;
+  window.__cpHooked = true;
+  window.open = function() { return null; };
+  window.alert = function() {};
+  window.confirm = function() { return false; };
+  window.prompt = function() { return null; };
+
+  function isMedia(u) {
+    if (!u || typeof u !== 'string') return false;
+    return /\.(m3u8|mp4|mkv|webm|mpd)(\?|$|#)|master\.txt|format=hls|manifest\.m3u8|playlist\.m3u8|\/hls\//i.test(u)
+      && !/\.jpg|\.jpeg|\.png|\.webp|\.gif|\.svg|\.css|\.js(\?|$)|doubleclick|googlesyndication|popads|vast|preroll|sprite|favicon/i.test(u);
+  }
+  function reportUrl(raw) {
+    if (!raw || typeof raw !== 'string') return;
+    var u = raw.replace(/\\\//g, '/');
+    if (u.startsWith('//')) u = 'https:' + u;
+    if (isMedia(u) && window.CinePulseStreamBridge) {
+      try { window.CinePulseStreamBridge.onMediaFound(u, window.location.href); } catch (_) {}
+    }
+  }
+  function scanPayload(text) {
+    if (!text || typeof text !== 'string' || text.length > 200000) return;
+    var unesc = text.replace(/\\\//g, '/');
+    var re = /(https?:\/\/[^"'\s<>()]+?(?:\.m3u8|\.mp4|\.mkv|\.webm|\.mpd|master\.txt|playlist\.m3u8)(?:\?[^"'\s<>()]*)?)/ig;
+    var m;
+    while ((m = re.exec(unesc)) !== null) {
+      reportUrl(m[1]);
+    }
+  }
+
+  try {
+    var origFetch = window.fetch;
+    if (origFetch) {
+      window.fetch = function() {
+        var reqUrl = '';
+        try {
+          reqUrl = (typeof arguments[0] === 'string') ? arguments[0] : (arguments[0] && arguments[0].url) || '';
+          reportUrl(reqUrl);
+        } catch (_) {}
+        return origFetch.apply(this, arguments).then(function(resp) {
+          try {
+            reportUrl(resp.url || reqUrl);
+            var ct = (resp.headers && resp.headers.get('content-type')) || '';
+            if (/json|text|mpegurl|plain/i.test(ct)) {
+              resp.clone().text().then(scanPayload).catch(function() {});
+            }
+          } catch (_) {}
+          return resp;
+        });
+      };
+    }
+  } catch (_) {}
+
+  try {
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+      try { reportUrl(url); } catch (_) {}
+      this.addEventListener('load', function() {
+        try {
+          reportUrl(this.responseURL || '');
+          if (!this.responseType || this.responseType === 'text') {
+            scanPayload(this.responseText || '');
+          }
+        } catch (_) {}
+      });
+      return origOpen.apply(this, arguments);
+    };
+  } catch (_) {}
+})();
+"""
 
 private const val HIDDEN_SNIFF_JS = """
 (function() {
   try {
-    window.open = function() { return null; };
-    window.alert = function() {};
-    window.confirm = function() { return false; };
-    window.prompt = function() { return null; };
     var found = [];
     var seen = {};
     function pushUrl(u) {
       if (!u || typeof u !== 'string') return;
       if (u.startsWith('//')) u = 'https:' + u;
       if (!/^https?:\/\//i.test(u)) return;
-      if (/\.jpg|\.jpeg|\.png|\.webp|\.gif|\.svg|\.css|\.js(\?|$)|doubleclick|googlesyndication|popads|vast|preroll|sprite|favicon/i.test(u)) return;
+      if (/\.jpg|\.jpeg|\.png|\.webp|\.gif|\.svg|\.css|\.js(\?|$)|doubleclick|googlesyndication|popads|vast|preroll|sprite|favicon|aliexpress/i.test(u)) return;
       if (!seen[u]) {
         seen[u] = true;
         found.push(u);
@@ -90,6 +159,58 @@ private const val HIDDEN_SNIFF_JS = """
       }
     }
 
+    // 4. Harvest live JS-rendered episodes (especially yomi.to anime watch pages & series lists)
+    try {
+      var loc = window.location.href || '';
+      var eps = [];
+      var epSeen = {};
+      if (/yomi\./i.test(loc)) {
+        var slugM = loc.match(/(https?:\/\/[^\/]+\/watch\/[^\/]+?)(?:\/(\d+))?\/?(?:\?.*)?$/i);
+        var bodyText = (document.body && document.body.innerText) || '';
+        var totalM = bodyText.match(/\bEP\s*\d+\s*\/\s*(\d{1,4})\b/i);
+        var baseWatch = slugM ? slugM[1] : '';
+        var totalEps = totalM ? Math.min(parseInt(totalM[1], 10) || 0, 500) : 0;
+        var anchors = document.querySelectorAll('a[href*="/watch/"]');
+        for (var a = 0; a < anchors.length && eps.length < 500; a++) {
+          var href = (anchors[a].href || '').split('#')[0];
+          if (baseWatch && href.indexOf(baseWatch + '/') === 0 && !epSeen[href]) {
+            var numMatch = href.match(/\/(\d{1,4})\/?$/);
+            if (numMatch) {
+              epSeen[href] = true;
+              eps.push({label: 'EP ' + numMatch[1], url: href, season: 'Season 1'});
+            }
+          }
+        }
+        if (baseWatch && totalEps > eps.length) {
+          for (var n = 1; n <= totalEps; n++) {
+            var uEp = baseWatch + '/' + n;
+            if (!epSeen[uEp]) {
+              epSeen[uEp] = true;
+              eps.push({label: 'EP ' + n, url: uEp, season: 'Season 1'});
+            }
+          }
+        }
+      } else {
+        var epNodes = document.querySelectorAll('.episodelist a[href], .eplister a[href], .episodes a[href], .season-episodes a[href]');
+        for (var x = 0; x < epNodes.length && eps.length < 200; x++) {
+          var eh = (epNodes[x].href || '').split('#')[0];
+          var elab = (epNodes[x].innerText || epNodes[x].textContent || '').replace(/\s+/g, ' ').trim();
+          if (eh && elab.length >= 1 && !epSeen[eh]) {
+            epSeen[eh] = true;
+            eps.push({label: elab.slice(0, 48), url: eh, season: 'Season 1'});
+          }
+        }
+      }
+      if (eps.length > 0 && window.CinePulseStreamBridge) {
+        eps.sort(function(p, q) {
+          var mp = (p.label.match(/\d+/) || [999999])[0];
+          var mq = (q.label.match(/\d+/) || [999999])[0];
+          return parseInt(mp, 10) - parseInt(mq, 10);
+        });
+        window.CinePulseStreamBridge.onEpisodesFound(JSON.stringify(eps));
+      }
+    } catch (_) {}
+
     if (found.length > 0) {
       if (window.CinePulseStreamBridge) {
         window.CinePulseStreamBridge.onMediaFound(found[0], window.location.href);
@@ -97,35 +218,33 @@ private const val HIDDEN_SNIFF_JS = """
       return;
     }
 
-    // 4. Gently trigger real play buttons inside player frames (never external/telegram/ad links)
+    // 5. Gently trigger real play buttons inside player frames (never external/telegram/ad links)
     var playSelectors = [
       '.vjs-big-play-button', '.plyr__control--overlaid', '.jw-display-icon-container',
       '.play-button', '.play-btn', '#play-btn', '#player-play',
-      'button[aria-label*="play" i]', '.fa-play', '.btn-play', '.start-play'
+      'button[aria-label*="play" i]', '.btn-play', '.start-play'
     ];
     for (var p = 0; p < playSelectors.length; p++) {
       var btn = document.querySelector(playSelectors[p]);
       if (btn) {
         var parentA = btn.closest('a[href]');
-        if (parentA && /t\.me|telegram|whatsapp|facebook|twitter|ad|bet|pop/i.test(parentA.href || '')) continue;
+        if (parentA && /t\.me|telegram|whatsapp|facebook|twitter|ad|bet|pop|aliexpress/i.test(parentA.href || '')) continue;
         try { btn.click(); break; } catch (_) {}
       }
     }
 
-    // 5. Find child player iframe (so sniffer can load it directly with Referer)
-    var childFrames = [];
+    // 6. Find child player iframe (so sniffer can capture direct stream OR hand isolated iframe to clean player!)
     var iframes = document.querySelectorAll('iframe');
     for (var k = 0; k < iframes.length; k++) {
       var f = iframes[k];
       var src = f.src || f.getAttribute('data-src') || f.getAttribute('data-litespeed-src') || '';
       if (!src || src.startsWith('about:') || src.startsWith('data:')) continue;
-      if (/youtube|youtu\.be|facebook|twitter|instagram|recaptcha|cloudflare|disqus|google/i.test(src)) continue;
-      if (/embed|player|stream|vid|play|cloud|wish|moon|dood|hub|fsl|zephyr|as-cdn|megaplay|kwik|trembed/i.test(src)) {
-        childFrames.push(src);
+      if (/youtube|youtu\.be|facebook|twitter|instagram|recaptcha|cloudflare|disqus|google|aliexpress|popads|adsterra/i.test(src)) continue;
+      if (src.startsWith('//')) src = 'https:' + src;
+      if (/^https?:\/\//i.test(src) && window.CinePulseStreamBridge) {
+        window.CinePulseStreamBridge.onChildEmbed(src, window.location.href);
+        break;
       }
-    }
-    if (childFrames.length > 0 && window.CinePulseStreamBridge) {
-      window.CinePulseStreamBridge.onChildEmbed(childFrames[0], window.location.href);
     }
   } catch (err) {}
 })();
@@ -134,6 +253,7 @@ private const val HIDDEN_SNIFF_JS = """
 private class StreamSniffBridge(
     private val onFound: (streamUrl: String, pageUrl: String) -> Unit,
     private val onEmbed: (embedUrl: String, referer: String) -> Unit,
+    private val onEpisodes: (json: String) -> Unit,
 ) {
     @JavascriptInterface
     fun onMediaFound(streamUrl: String, pageUrl: String) {
@@ -148,6 +268,12 @@ private class StreamSniffBridge(
         if (!UrlSecurity.isSafeHttpUrl(embedUrl) || UrlSecurity.isAdOrPopupUrl(embedUrl)) return
         if (UrlSecurity.isTrailerOrSocialEmbedUrl(embedUrl)) return
         onEmbed(embedUrl, referer)
+    }
+
+    @JavascriptInterface
+    fun onEpisodesFound(json: String) {
+        if (json.length > 150_000) return
+        onEpisodes(json)
     }
 }
 
@@ -167,10 +293,12 @@ private fun safeReleaseSnifferWebView(wv: WebView?) {
 }
 
 /**
- * Completely invisible (1x1px, alpha 0) background WebView stream extractor.
- * Never renders any third-party website UI, logos, menus, or popups to the user!
- * Cycles through candidate embed/watch URLs, intercepts live .m3u8/.mp4/.mkv/.mpd network
- * requests + Cookies + Referer, and immediately hands the clean direct stream to Media3 ExoPlayer.
+ * Full-viewport background WebView stream & episode extractor rendered strictly underneath
+ * the opaque poster layer (never visible to the user, never throttled to 1px!).
+ * 1) Hooks fetch/XHR and intercepts live .m3u8/.mp4/.mkv/.mpd streams + Cookies + Referer.
+ * 2) Harvests real JS-rendered episodes for Anime (yomi.to) & Web Series (hdplay4u.net).
+ * 3) Reports any isolated external video player iframe URL as a clean ad-blocked fallback
+ *    when a provider uses blob: MSE instead of a bare stream URL.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -179,9 +307,11 @@ fun HiddenStreamSniffer(
     initialReferer: String,
     adShieldEnabled: Boolean,
     onStreamCaptured: (ResolvedStream) -> Unit,
+    onEmbedDiscovered: (embedUrl: String, referer: String) -> Unit = { _, _ -> },
+    onEpisodesDiscovered: (List<ResolvedEpisode>) -> Unit = {},
     onExhausted: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    // Skip on headless emulators that lack GPU render nodes
     if (DeviceEnv.isEmulator() || candidateUrls.isEmpty()) {
         LaunchedEffect(candidateUrls) {
             onExhausted()
@@ -209,9 +339,12 @@ fun HiddenStreamSniffer(
     var hasCaptured by remember(safeQueue) { mutableStateOf(false) }
     var isFinished by remember(safeQueue) { mutableStateOf(false) }
     var visitedEmbeds by remember(safeQueue) { mutableStateOf(setOf(safeQueue.first())) }
+    var bestFallbackEmbed by remember(safeQueue) { mutableStateOf<Pair<String, String>?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     val currentOnCaptured by rememberUpdatedState(onStreamCaptured)
+    val currentOnEmbedDiscovered by rememberUpdatedState(onEmbedDiscovered)
+    val currentOnEpisodesDiscovered by rememberUpdatedState(onEpisodesDiscovered)
     val currentOnExhausted by rememberUpdatedState(onExhausted)
     val currentAdShield by rememberUpdatedState(adShieldEnabled)
 
@@ -260,17 +393,22 @@ fun HiddenStreamSniffer(
             isFinished = true
             safeReleaseSnifferWebView(webViewRef)
             webViewRef = null
-            currentOnExhausted()
+            val fb = bestFallbackEmbed
+            if (fb != null) {
+                currentOnEmbedDiscovered(fb.first, fb.second)
+            } else {
+                currentOnExhausted()
+            }
         }
     }
 
-    // Fast per-candidate sniff loop: checks early at 750ms, polls up to 7 times (~8s max), stops instantly on capture
     LaunchedEffect(activeUrl, isFinished) {
         if (isFinished) return@LaunchedEffect
-        delay(750L)
-        repeat(7) {
+        delay(800L)
+        repeat(8) {
             if (isFinished || hasCaptured) return@LaunchedEffect
             try {
+                webViewRef?.evaluateJavascript(HOOK_NETWORK_JS, null)
                 webViewRef?.evaluateJavascript(HIDDEN_SNIFF_JS, null)
             } catch (_: Throwable) {
                 // Ignore transient eval issues
@@ -291,15 +429,12 @@ fun HiddenStreamSniffer(
     if (isFinished) return
 
     AndroidView(
-        modifier = Modifier
-            .size(1.dp)
-            .alpha(0f),
+        modifier = modifier.alpha(0.01f),
         factory = { ctx ->
             try {
                 WebView(ctx).apply {
-                    setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
+                        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
                     }
                     settings.apply {
                         javaScriptEnabled = true
@@ -325,10 +460,43 @@ fun HiddenStreamSniffer(
                             },
                             onEmbed = { embedUrl, ref ->
                                 post {
-                                    if (!isFinished && !hasCaptured && embedUrl !in visitedEmbeds && visitedEmbeds.size < 8) {
-                                        visitedEmbeds = visitedEmbeds + embedUrl
-                                        activeReferer = ref.ifBlank { activeUrl }
-                                        activeUrl = embedUrl
+                                    if (!isFinished && !hasCaptured) {
+                                        // Save real external player iframe as clean ad-blocked fallback
+                                        if (!UrlSecurity.isCatalogWebsiteHost(embedUrl) && bestFallbackEmbed == null) {
+                                            bestFallbackEmbed = embedUrl to ref.ifBlank { activeUrl }
+                                        }
+                                        if (embedUrl !in visitedEmbeds && visitedEmbeds.size < 6) {
+                                            visitedEmbeds = visitedEmbeds + embedUrl
+                                            activeReferer = ref.ifBlank { activeUrl }
+                                            activeUrl = embedUrl
+                                        }
+                                    }
+                                }
+                            },
+                            onEpisodes = { json ->
+                                post {
+                                    try {
+                                        val arr = JSONArray(json)
+                                        val parsed = ArrayList<ResolvedEpisode>(arr.length())
+                                        for (i in 0 until arr.length()) {
+                                            val obj = arr.optJSONObject(i) ?: continue
+                                            val u = UrlSecurity.normalizeAndValidateHttpUrl(obj.optString("url")) ?: continue
+                                            val lbl = obj.optString("label").trim().take(48)
+                                            if (lbl.isNotBlank()) {
+                                                parsed.add(
+                                                    ResolvedEpisode(
+                                                        label = lbl,
+                                                        pageUrl = u,
+                                                        seasonLabel = obj.optString("season", "Season 1").ifBlank { "Season 1" },
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                        if (parsed.isNotEmpty()) {
+                                            currentOnEpisodesDiscovered(parsed)
+                                        }
+                                    } catch (_: Throwable) {
+                                        // Ignore malformed list
                                     }
                                 }
                             },
@@ -337,13 +505,30 @@ fun HiddenStreamSniffer(
                     )
 
                     webViewClient = object : WebViewClient() {
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                            super.onPageStarted(view, url, favicon)
+                            try {
+                                view?.evaluateJavascript(HOOK_NETWORK_JS, null)
+                            } catch (_: Throwable) {
+                                // Ignore
+                            }
+                        }
+
                         override fun shouldInterceptRequest(
                             view: WebView?,
                             request: WebResourceRequest?,
                         ): WebResourceResponse? {
                             val reqUrl = request?.url?.toString() ?: return null
-                            if ((currentAdShield && UrlSecurity.isAdOrPopupUrl(reqUrl)) ||
-                                UrlSecurity.isBlockableHeavyAssetInSniffer(reqUrl)
+                            if (currentAdShield && UrlSecurity.isAdOrPopupUrl(reqUrl)) {
+                                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                            }
+                            // Only block heavy image files — keep CSS & JS intact so players hydrate properly!
+                            val lowerPath = reqUrl.lowercase().substringBefore('?')
+                            if (!UrlSecurity.isDirectVideoStreamUrl(reqUrl) &&
+                                (lowerPath.endsWith(".png") || lowerPath.endsWith(".jpg") ||
+                                    lowerPath.endsWith(".jpeg") || lowerPath.endsWith(".webp") ||
+                                    lowerPath.endsWith(".gif") || lowerPath.endsWith(".avif") ||
+                                    lowerPath.endsWith(".ico"))
                             ) {
                                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                             }
@@ -352,7 +537,6 @@ fun HiddenStreamSniffer(
                                     ?: request.requestHeaders["referer"]
                                     ?: activeUrl
                                 post { captureStream(reqUrl, refHeader) }
-                                // Abort downloading huge video bytes inside the hidden sniffer
                                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                             }
                             return super.shouldInterceptRequest(view, request)
@@ -380,6 +564,7 @@ fun HiddenStreamSniffer(
                             super.onPageFinished(view, url)
                             if (isFinished || hasCaptured) return
                             try {
+                                view?.evaluateJavascript(HOOK_NETWORK_JS, null)
                                 view?.evaluateJavascript(HIDDEN_SNIFF_JS, null)
                             } catch (_: Throwable) {
                                 // Ignore

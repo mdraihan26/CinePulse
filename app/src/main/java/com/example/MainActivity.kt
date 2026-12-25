@@ -23,15 +23,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.BookmarkBorder
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -61,7 +61,6 @@ import com.example.ui.OverlayScreen
 import com.example.ui.components.HiddenSourceIndexer
 import com.example.ui.components.PlayDirectUrlDialog
 import com.example.ui.screens.AnimeScreen
-import com.example.ui.screens.ExploreScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.StreamDetailScreen
@@ -97,10 +96,9 @@ private data class NavDestination(
 )
 
 private val NAV_ITEMS = listOf(
-    NavDestination(MainTab.HOME, R.string.nav_home, Icons.Rounded.Home, Icons.Outlined.Home, "nav_home"),
-    NavDestination(MainTab.EXPLORE, R.string.nav_explore, Icons.Rounded.Search, Icons.Outlined.Search, "nav_explore"),
-    NavDestination(MainTab.ANIME, R.string.nav_sources, Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_anime"),
-    NavDestination(MainTab.LIBRARY, R.string.nav_library, Icons.Rounded.Bookmark, Icons.Outlined.BookmarkBorder, "nav_library"),
+    NavDestination(MainTab.MOVIE, R.string.nav_movie, Icons.Rounded.Movie, Icons.Outlined.Movie, "nav_movie"),
+    NavDestination(MainTab.ANIME, R.string.nav_anime, Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_anime"),
+    NavDestination(MainTab.SERIES, R.string.nav_series, Icons.Rounded.Tv, Icons.Outlined.Tv, "nav_series"),
 )
 
 @Composable
@@ -116,6 +114,7 @@ private fun CinePulseRoot(viewModel: MainViewModel) {
     val isSyncingAll by viewModel.isSyncingAll.collectAsStateWithLifecycle()
     val isSearchingOnline by viewModel.isSearchingOnline.collectAsStateWithLifecycle()
     val overlayStack by viewModel.overlayStack.collectAsStateWithLifecycle()
+    val showLibrarySheet by viewModel.showLibrarySheet.collectAsStateWithLifecycle()
     val showPlayUrlDialog by viewModel.showPlayUrlDialog.collectAsStateWithLifecycle()
     val hiddenIndexTask by viewModel.hiddenIndexTask.collectAsStateWithLifecycle()
 
@@ -241,7 +240,7 @@ private fun CinePulseRoot(viewModel: MainViewModel) {
                         label = "tab_content",
                     ) { tab ->
                         when (tab) {
-                            MainTab.HOME -> HomeScreen(
+                            MainTab.MOVIE -> HomeScreen(
                                 mediaItems = mediaItems,
                                 watchHistory = watchHistory,
                                 activeFilter = activeFilter,
@@ -249,6 +248,8 @@ private fun CinePulseRoot(viewModel: MainViewModel) {
                                 isSearchingOnline = isSearchingOnline,
                                 isSyncingAll = isSyncingAll,
                                 adShieldEnabled = settings.adShieldEnabled,
+                                catalogMode = "Movie",
+                                onOpenLibrary = { viewModel.setShowLibrarySheet(true) },
                                 onSelectFilter = viewModel::setFilter,
                                 onSearchQueryChange = viewModel::setSearchQuery,
                                 onSearchOnline = viewModel::searchAllSourcesOnline,
@@ -261,39 +262,70 @@ private fun CinePulseRoot(viewModel: MainViewModel) {
                                 contentPadding = innerPadding,
                             )
 
-                            MainTab.EXPLORE -> ExploreScreen(
-                                mediaItems = mediaItems,
-                                query = searchQuery,
-                                isSearchingOnline = isSearchingOnline,
-                                onQueryChange = viewModel::setSearchQuery,
-                                onSearchOnline = viewModel::searchAllSourcesOnline,
-                                onOpenMedia = viewModel::openMediaItem,
-                                onToggleBookmark = viewModel::toggleBookmark,
-                                contentPadding = innerPadding,
-                            )
-
                             MainTab.ANIME -> AnimeScreen(
                                 mediaItems = mediaItems,
                                 isSyncing = isSyncingAll || hiddenIndexTask?.sourceId == com.example.data.DefaultSources.PRIMARY_ANIME_SOURCE_ID,
                                 onRefreshAnime = viewModel::refreshAnimeCatalog,
                                 onOpenMedia = viewModel::openMediaItem,
                                 onToggleBookmark = viewModel::toggleBookmark,
+                                onOpenLibrary = { viewModel.setShowLibrarySheet(true) },
                                 contentPadding = innerPadding,
                             )
 
-                            MainTab.LIBRARY -> LibraryScreen(
-                                bookmarkedItems = bookmarkedItems,
+                            MainTab.SERIES -> HomeScreen(
+                                mediaItems = mediaItems,
                                 watchHistory = watchHistory,
+                                activeFilter = activeFilter,
+                                searchQuery = searchQuery,
+                                isSearchingOnline = isSearchingOnline,
+                                isSyncingAll = isSyncingAll,
+                                adShieldEnabled = settings.adShieldEnabled,
+                                catalogMode = "Series",
+                                onOpenLibrary = { viewModel.setShowLibrarySheet(true) },
+                                onSelectFilter = viewModel::setFilter,
+                                onSearchQueryChange = viewModel::setSearchQuery,
+                                onSearchOnline = viewModel::searchAllSourcesOnline,
+                                onSyncAll = { viewModel.syncAllSources(silent = false) },
+                                onOpenPlayUrl = { viewModel.setShowPlayUrlDialog(true) },
+                                onPickLocalVideo = { localVideoPicker.launch(arrayOf("video/*")) },
                                 onOpenMedia = viewModel::openMediaItem,
                                 onToggleBookmark = viewModel::toggleBookmark,
                                 onOpenHistory = viewModel::openHistoryItem,
-                                onRemoveHistory = viewModel::removeHistoryItem,
-                                onClearHistory = viewModel::clearHistory,
                                 contentPadding = innerPadding,
                             )
                         }
                     }
                 }
+            }
+        }
+
+        // Dismissible My List / History overlay accessible from all 3 tabs
+        if (showLibrarySheet && overlayStack.isEmpty()) {
+            BackHandler { viewModel.setShowLibrarySheet(false) }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ObsidianBg)
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+            ) {
+                LibraryScreen(
+                    bookmarkedItems = bookmarkedItems,
+                    watchHistory = watchHistory,
+                    onOpenMedia = { item ->
+                        viewModel.setShowLibrarySheet(false)
+                        viewModel.openMediaItem(item)
+                    },
+                    onToggleBookmark = viewModel::toggleBookmark,
+                    onOpenHistory = { entry ->
+                        viewModel.setShowLibrarySheet(false)
+                        viewModel.openHistoryItem(entry)
+                    },
+                    onRemoveHistory = viewModel::removeHistoryItem,
+                    onClearHistory = viewModel::clearHistory,
+                    onClose = { viewModel.setShowLibrarySheet(false) },
+                    contentPadding = PaddingValues(0.dp),
+                )
             }
         }
 

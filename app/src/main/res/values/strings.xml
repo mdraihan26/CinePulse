@@ -1,9 +1,9 @@
 <resources>
     <string name="app_name">CinePulse</string>
     <string name="app_tagline">Movies &amp; Anime • Hindi, English, Bangla</string>
-    <string name="nav_home">Home</string>
-    <string name="nav_explore">Search</string>
-    <string name="nav_sources">Anime</string>
+    <string name="nav_movie">Movie</string>
+    <string name="nav_anime">Anime</string>
+    <string name="nav_series">Series</string>
     <string name="nav_library">My List</string>
     <string name="action_sync_all">Sync All</string>
     <string name="action_play_url">Play URL</string>

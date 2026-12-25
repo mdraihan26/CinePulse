@@ -680,7 +680,8 @@ object SourceSyncEngine {
         val lower = "$title $pageUrl ${source.category} ${source.languages}".lowercase(Locale.ROOT)
 
         val category = when {
-            source.category.contains("Anime", true) ||
+            source.id == DefaultSources.PRIMARY_ANIME_SOURCE_ID ||
+                source.category.contains("Anime", true) ||
                 lower.contains("anime") ||
                 lower.contains("donghua") ||
                 lower.contains("ova") ||
@@ -689,7 +690,12 @@ object SourceSyncEngine {
                 (lower.contains("episode") && (lower.contains("sub") || lower.contains("dub"))) ->
                 "Anime"
             lower.contains("season") ||
-                Regex("(?i)\\bs\\d{1,2}\\s*(ep|e)\\d{1,2}|web[- ]?series|complete season").containsMatchIn(title) ->
+                lower.contains("/series/") ||
+                lower.contains("/tv/") ||
+                lower.contains("/show/") ||
+                lower.contains("tv series") ||
+                lower.contains("tv show") ||
+                Regex("(?i)\\b(s\\d{1,2}\\s*(ep|e)?\\d{1,2}|web[- ]?series|complete season|full season|miniseries|mini[- ]series|episode\\s*\\d+|ep\\s*\\d+)\\b").containsMatchIn(title) ->
                 "Series"
             else -> "Movie"
         }
