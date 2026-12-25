@@ -32,9 +32,9 @@ object SourceSyncEngine {
 
     val sharedHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .writeTimeout(12, TimeUnit.SECONDS)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -56,13 +56,6 @@ object SourceSyncEngine {
             add(safeUrl to DESKTOP_USER_AGENT)
             if (rootOrigin != safeUrl) {
                 add(rootOrigin to MOBILE_USER_AGENT)
-                add(rootOrigin to DESKTOP_USER_AGENT)
-            }
-            if (source.id == "animedekho" || source.category.contains("Anime", true)) {
-                val base = rootOrigin.trimEnd('/')
-                add("$base/series/" to DESKTOP_USER_AGENT)
-                add("$base/movies/" to DESKTOP_USER_AGENT)
-                add("$base/category/anime/" to DESKTOP_USER_AGENT)
             }
         }
 
@@ -149,21 +142,12 @@ object SourceSyncEngine {
         val now = System.currentTimeMillis()
         val results = LinkedHashMap<String, MediaItemEntity>()
 
-        // 1. Try WordPress REST API endpoints (posts / anime / series / tvshows / movies)
-        val jsonEndpoints = if (source.id == "animedekho" || source.category.contains("Anime", true)) {
-            listOf(
-                "$base/wp-json/wp/v2/anime?_embed&per_page=24",
-                "$base/wp-json/wp/v2/tvshows?_embed&per_page=24",
-                "$base/wp-json/wp/v2/series?_embed&per_page=24",
-                "$base/wp-json/wp/v2/posts?_embed&per_page=24",
-            )
-        } else {
-            listOf(
-                "$base/wp-json/wp/v2/movies?_embed&per_page=24",
-                "$base/wp-json/wp/v2/posts?_embed&per_page=24",
-                "$base/wp-json/wp/v2/tvshows?_embed&per_page=24",
-            )
-        }
+        // 1. Try WordPress REST API endpoints (movies / posts / tvshows)
+        val jsonEndpoints = listOf(
+            "$base/wp-json/wp/v2/posts?_embed&per_page=30",
+            "$base/wp-json/wp/v2/movies?_embed&per_page=30",
+            "$base/wp-json/wp/v2/tvshows?_embed&per_page=30",
+        )
 
         for (endpoint in jsonEndpoints) {
             try {
@@ -635,8 +619,7 @@ object SourceSyncEngine {
         val lower = "$title $pageUrl ${source.category} ${source.languages}".lowercase(Locale.ROOT)
 
         val category = when {
-            source.id == "animedekho" ||
-                source.category.contains("Anime", true) ||
+            source.category.contains("Anime", true) ||
                 lower.contains("anime") ||
                 lower.contains("donghua") ||
                 lower.contains("ova") ||

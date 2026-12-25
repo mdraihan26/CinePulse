@@ -156,15 +156,13 @@ fun HomeScreen(
         baseItems.filter {
             it.languageTag.equals("Hindi", true) ||
                 it.languageTag.equals("Dual Audio", true) ||
-                it.title.contains("Hindi", true) ||
-                it.sourceId == "india4movies"
+                it.title.contains("Hindi", true)
         }
     }
 
     val animeItems = remember(baseItems) {
         baseItems.filter {
             it.category.equals("Anime", true) ||
-                it.sourceId == "animedekho" ||
                 it.title.contains("Anime", true)
         }
     }
@@ -172,7 +170,6 @@ fun HomeScreen(
     val banglaMovies = remember(baseItems) {
         baseItems.filter {
             it.languageTag.equals("Bangla", true) ||
-                it.sourceId == "movielinkbd" ||
                 it.title.contains("Bangla", true) ||
                 it.title.contains("Bengali", true)
         }
@@ -200,8 +197,7 @@ fun HomeScreen(
         baseItems.filter {
             it.qualityTag.equals("4K", true) ||
                 it.title.contains("4K", true) ||
-                it.title.contains("2160p", true) ||
-                it.sourceId == "4khdhub"
+                it.title.contains("2160p", true)
         }
     }
 

@@ -188,8 +188,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(tab: MainTab) {
         _selectedTab.value = tab
-        // Always refresh from the anime catalog if no titles from it are indexed yet
-        if (tab == MainTab.ANIME && mediaItems.value.none { it.sourceId == "animedekho" }) {
+        if (tab == MainTab.ANIME && mediaItems.value.none { it.category.equals("Anime", true) }) {
             refreshAnimeCatalog()
         }
     }
@@ -394,11 +393,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAnimeCatalog() {
         viewModelScope.launch {
-            val animeSource = repository.getSourceById("animedekho") ?: return@launch
-            val added = repository.syncSourceById(animeSource.id)
-            val refreshed = repository.getSourceById(animeSource.id)
+            val primary = repository.getSourceById(com.example.data.DefaultSources.PRIMARY_SOURCE_ID) ?: return@launch
+            val outcome = SourceSyncEngine.searchSource(primary, "anime")
+            val added = if (outcome.extractedItems.isNotEmpty()) {
+                repository.persistHarvestedItemsFromBrowser(primary.id, outcome.extractedItems)
+            } else {
+                repository.syncSourceById(primary.id)
+            }
+            val refreshed = repository.getSourceById(primary.id)
             if (added > 0) {
-                emitToast("Added $added new anime titles")
+                emitToast("Added $added new titles")
             } else if (refreshed != null && refreshed.lastSyncStatus == SourceSiteEntity.SYNC_BROWSER_NEEDED) {
                 enqueueSilentIndex(refreshed.id, refreshed.url, refreshed.name)
             }
@@ -412,23 +416,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val newCount = repository.syncAllEnabledSources()
             _isSyncingAll.value = false
 
-            // Safely queue software-rendered indexer for any JS-gated catalogs (starting with Anime!)
-            val needsIndex = sources.value
-                .filter { it.isEnabled && (it.lastSyncStatus == SourceSiteEntity.SYNC_BROWSER_NEEDED || (it.id == "animedekho" && it.itemCount == 0)) }
-                .sortedByDescending { if (it.id == "animedekho") 1 else 0 }
+            val primaryId = com.example.data.DefaultSources.PRIMARY_SOURCE_ID
+            val needsIndex = sources.value.filter {
+                it.isEnabled && it.id == primaryId &&
+                    (it.lastSyncStatus == SourceSiteEntity.SYNC_BROWSER_NEEDED || it.itemCount == 0)
+            }
 
             if (!silent) {
-                needsIndex.take(3).forEach { src ->
+                needsIndex.take(1).forEach { src ->
                     enqueueSilentIndex(src.id, src.url, src.name)
                 }
                 emitToast(
-                    if (newCount > 0) "Added $newCount new movies & anime"
-                    else "Catalog refreshed — updating latest titles…",
+                    if (newCount > 0) "Added $newCount new titles"
+                    else "Catalog refreshed",
                 )
             } else if (!DeviceEnv.isEmulator()) {
-                // On real phones, quietly index Anime catalog in the background if it returned 0 items
-                needsIndex.firstOrNull { it.id == "animedekho" }?.let { animeSrc ->
-                    enqueueSilentIndex(animeSrc.id, animeSrc.url, animeSrc.name)
+                needsIndex.firstOrNull()?.let { primarySrc ->
+                    enqueueSilentIndex(primarySrc.id, primarySrc.url, primarySrc.name)
                 }
             }
         }
@@ -480,8 +484,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (parsed.isNotEmpty()) {
                     val added = repository.persistHarvestedItemsFromBrowser(source.id, parsed)
                     if (added > 0) {
-                        val label = if (source.id == "animedekho") "anime" else "titles"
-                        emitToast("Added $added new $label")
+                        emitToast("Added $added new titles")
                     }
                 }
             } catch (_: Exception) {

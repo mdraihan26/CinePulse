@@ -189,7 +189,7 @@ fun StreamDetailScreen(
             val queue = (resolved.sniffQueueUrls + candidateUrls)
                 .filter { UrlSecurity.isSafeHttpUrl(it) && !UrlSecurity.isAdOrPopupUrl(it) && !UrlSecurity.isTrailerOrSocialEmbedUrl(it) }
                 .distinct()
-                .take(5)
+                .take(3)
             if (queue.isNotEmpty()) {
                 sniffCandidates = queue
                 isSniffing = true
@@ -209,7 +209,7 @@ fun StreamDetailScreen(
             val fallbackQueue = (details?.sniffQueueUrls.orEmpty() + listOf(activePageUrl))
                 .filter { UrlSecurity.isSafeHttpUrl(it) && !UrlSecurity.isAdOrPopupUrl(it) && !UrlSecurity.isTrailerOrSocialEmbedUrl(it) }
                 .distinct()
-                .take(5)
+                .take(3)
             if (fallbackQueue.isNotEmpty()) {
                 resolvedQueue = emptyList()
                 activeStreamIndex = 0

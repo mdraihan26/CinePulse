@@ -65,8 +65,8 @@ object DirectStreamResolver {
 
     private val probeClient: OkHttpClient by lazy {
         SourceSyncEngine.sharedHttpClient.newBuilder()
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(4, TimeUnit.SECONDS)
+            .connectTimeout(2500, TimeUnit.MILLISECONDS)
+            .readTimeout(2500, TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .build()
     }
@@ -183,16 +183,16 @@ object DirectStreamResolver {
     }
 
     /**
-     * Resolves across all known matching source pages, and if no playable direct stream
-     * is found yet, quietly searches the top backend catalogs by clean title to discover
-     * a real playable mirror automatically (zero website names exposed).
+     * Fast single-source resolver tuned for MovieBox (https://moviebox01.com/):
+     * avoids slow cross-site fan-out so movies hand off to ExoPlayer or the invisible
+     * stream sniffer immediately.
      */
     suspend fun resolveWithAutoMirrorSearch(
         pageUrls: List<String>,
         title: String,
     ): ResolvedMediaDetails = withContext(Dispatchers.IO) {
         val initial = resolveAcrossSources(pageUrls, title)
-        if (initial.directStreams.isNotEmpty() || initial.embedPlayers.isNotEmpty()) {
+        if (initial.directStreams.isNotEmpty() || initial.embedPlayers.isNotEmpty() || initial.sniffQueueUrls.isNotEmpty()) {
             return@withContext initial
         }
         val cleanQuery = SourceSyncEngine.displayTitle(title)
@@ -202,35 +202,26 @@ object DirectStreamResolver {
 
         val targetKey = SourceSyncEngine.normalizeTitleKey(cleanQuery)
         val alreadyTried = pageUrls.toSet()
-        val mirrorSources = DefaultSources.items.filter {
-            it.id in setOf("hdplay4u", "4khdhub", "animedekho", "hdhub4u", "moviebox01")
-        }.take(4)
+        val primarySource = DefaultSources.items.firstOrNull() ?: return@withContext initial
 
-        val discoveredUrls = coroutineScope {
-            mirrorSources.map { src ->
-                async(Dispatchers.IO) {
-                    try {
-                        val outcome = SourceSyncEngine.searchSource(src, cleanQuery)
-                        outcome.extractedItems
-                            .firstOrNull { item ->
-                                val key = SourceSyncEngine.normalizeTitleKey(item.title)
-                                key == targetKey || key.contains(targetKey) || targetKey.contains(key)
-                            }
-                            ?.pageUrl
-                    } catch (_: Exception) {
-                        null
-                    }
+        val discoveredUrl = try {
+            val outcome = SourceSyncEngine.searchSource(primarySource, cleanQuery)
+            outcome.extractedItems
+                .firstOrNull { item ->
+                    val key = SourceSyncEngine.normalizeTitleKey(item.title)
+                    key == targetKey || key.contains(targetKey) || targetKey.contains(key)
                 }
-            }.awaitAll().filterNotNull().filter { it !in alreadyTried }.distinct().take(3)
-        }
+                ?.pageUrl
+                ?.takeIf { it !in alreadyTried }
+        } catch (_: Exception) {
+            null
+        } ?: return@withContext initial
 
-        if (discoveredUrls.isEmpty()) return@withContext initial
-        val combined = (pageUrls + discoveredUrls).distinct().take(4)
-        val merged = resolveAcrossSources(combined, title)
-        val mergedSniffQueue = (merged.sniffQueueUrls + initial.sniffQueueUrls + discoveredUrls + pageUrls)
+        val merged = resolve(discoveredUrl, title)
+        val mergedSniffQueue = (merged.sniffQueueUrls + initial.sniffQueueUrls + listOf(discoveredUrl) + pageUrls)
             .filter { UrlSecurity.isSafeHttpUrl(it) && !UrlSecurity.isAdOrPopupUrl(it) && !UrlSecurity.isTrailerOrSocialEmbedUrl(it) }
             .distinct()
-            .take(5)
+            .take(3)
         merged.copy(
             synopsis = merged.synopsis.ifBlank { initial.synopsis },
             posterUrl = merged.posterUrl.ifBlank { initial.posterUrl },
@@ -417,7 +408,7 @@ object DirectStreamResolver {
                 }
             }
 
-            iframeCandidates.take(5).forEachIndexed { idx, embedUrl ->
+            iframeCandidates.take(3).forEachIndexed { idx, embedUrl ->
                 val embedOrigin = UrlSecurity.extractOrigin(embedUrl)
                 val embedHtml = fetchHtml(embedUrl, referer = safePage)
                 if (!embedHtml.isNullOrBlank()) {
@@ -553,11 +544,10 @@ object DirectStreamResolver {
                 }
             }
 
-            // Quietly follow up to 2 hops on cloud/stream wrappers (HubCloud -> FSL / PixelServer / MP4 / M3U8)
-            // including <meta http-equiv="refresh"> and JS window.location redirects.
+            // Quietly follow up to 2 fast hops on cloud/stream wrappers
             if (directList.isEmpty() && serverHopCandidates.isNotEmpty()) {
                 val secondHopQueue = LinkedHashSet<Pair<String, String>>() // url to referer
-                serverHopCandidates.take(4).forEachIndexed { idx, serverUrl ->
+                serverHopCandidates.take(2).forEachIndexed { idx, serverUrl ->
                     val hopOrigin = UrlSecurity.extractOrigin(serverUrl)
                     val (finalHopUrl, hopHtml) = fetchHtmlFollowingMetaAndJs(serverUrl, referer = safePage)
                         ?: return@forEachIndexed
@@ -606,9 +596,9 @@ object DirectStreamResolver {
                     }
                 }
 
-                // Hop 2: follow FSL / Instant / GamerXYT / Cloud links
+                // Hop 2: follow at most 2 fast candidates
                 if (directList.isEmpty() && secondHopQueue.isNotEmpty()) {
-                    secondHopQueue.take(3).forEach { (hop2Url, ref) ->
+                    secondHopQueue.take(2).forEach { (hop2Url, ref) ->
                         val (finalHop2Url, hop2Html) = fetchHtmlFollowingMetaAndJs(hop2Url, referer = ref) ?: return@forEach
                         val hop2Origin = UrlSecurity.extractOrigin(finalHop2Url).ifBlank { ref }
                         collectStreamsFromHtml(hop2Html, hop2Origin, directList)
@@ -640,9 +630,9 @@ object DirectStreamResolver {
             val sniffQueue = buildList {
                 embedList.keys.forEach { add(it) }
                 iframeCandidates.forEach { add(it) }
-                serverHopCandidates.take(2).forEach { add(it) }
+                serverHopCandidates.take(1).forEach { add(it) }
                 if (UrlSecurity.isRealMovieDetailUrl(safePage)) add(safePage)
-            }.distinct().take(5)
+            }.distinct().take(3)
 
             ResolvedMediaDetails(
                 pageUrl = safePage,
@@ -729,7 +719,11 @@ object DirectStreamResolver {
     private suspend fun probeAndRankStreams(streams: List<ResolvedStream>): List<ResolvedStream> =
         coroutineScope {
             if (streams.isEmpty()) return@coroutineScope emptyList()
-            val probed = streams.take(6).map { stream ->
+            // Skip redundant pre-flight round trip when there is only 1 stream so ExoPlayer starts instantly
+            if (streams.size == 1) {
+                return@coroutineScope listOf(streams.first().copy(isHealthy = true, latencyMs = 1L))
+            }
+            val probed = streams.take(4).map { stream ->
                 async(Dispatchers.IO) {
                     val start = System.currentTimeMillis()
                     try {
@@ -755,7 +749,7 @@ object DirectStreamResolver {
                 }
             }.awaitAll()
 
-            val rest = streams.drop(6)
+            val rest = streams.drop(4)
             (probed + rest).sortedWith(
                 compareByDescending<ResolvedStream> { it.isHealthy }
                     .thenByDescending { it.qualityScore }

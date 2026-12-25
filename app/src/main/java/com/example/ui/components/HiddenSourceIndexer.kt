@@ -174,7 +174,7 @@ fun HiddenSourceIndexer(
 
     LaunchedEffect(sourceId, targetUrl) {
         // Hard timeout so background indexing never hangs
-        delay(12_000L)
+        delay(8_500L)
         finishOnce()
     }
 
@@ -229,7 +229,7 @@ fun HiddenSourceIndexer(
                             request: WebResourceRequest?,
                         ): WebResourceResponse? {
                             val u = request?.url?.toString() ?: return null
-                            if (UrlSecurity.isAdOrPopupUrl(u)) {
+                            if (UrlSecurity.isAdOrPopupUrl(u) || UrlSecurity.isBlockableHeavyAssetInSniffer(u)) {
                                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                             }
                             return super.shouldInterceptRequest(view, request)
@@ -254,7 +254,7 @@ fun HiddenSourceIndexer(
                                             finishOnce()
                                         }
                                     }
-                                }, 2600L)
+                                }, 1500L)
                             }
                         }
 

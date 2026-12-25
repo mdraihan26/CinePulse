@@ -58,6 +58,82 @@ object UrlSecurity {
         "click.php",
         "popunder",
         "adservice",
+        "popmyads",
+        "admaven",
+        "adnxs",
+        "criteo",
+        "pubmatic",
+        "openx",
+        "rubiconproject",
+        "mc.yandex",
+        "yandex.ru/metrika",
+        "cloudflareinsights",
+        "googletagmanager",
+        "google-analytics",
+        "histats",
+        "statcounter",
+        "notix",
+        "galaksion",
+        "evadav",
+        "twinrdengine",
+        "onclickperformance",
+        "exosrv",
+        "trafficstars",
+        "realsrv",
+        "smartadserver",
+        "adroll",
+        "bidswitch",
+        "smartlink",
+        "directlink",
+        "shortener",
+        "ouo.io",
+        "shrinkme",
+        "gplinks",
+        "droplink",
+        "terabox",
+        "modijiurl",
+        "acscdn",
+        "dtscout",
+        "syndication",
+        "tsyndicate",
+        "magsrv",
+        "propush",
+        "inpagepush",
+        "richpush",
+        "pushag",
+        "pushwelcome",
+        "adkeeper",
+        "banner",
+        "doublepimp",
+        "adxpansion",
+        "zeroredirect",
+        "plugrush",
+        "eroadvertising",
+        "ero-advertising",
+        "adspyglass",
+        "adtrue",
+        "vlitag",
+        "bidgear",
+        "yllix",
+        "bidvertiser",
+        "infolinks",
+        "chitika",
+        "media.net",
+        "sharethis",
+        "addthis",
+        "clarity.ms",
+        "hotjar",
+        "sentry.io",
+        "connect.facebook.net",
+        "analytics.js",
+        "gtag/js",
+        "adsbygoogle",
+        "pagead",
+        "pop.js",
+        "popunder.js",
+        "antiadblock",
+        "blockadblock",
+        "adblock",
     )
 
     private val EXTERNAL_SOCIAL_OR_JUNK_HOSTS = listOf(
@@ -148,6 +224,32 @@ object UrlSecurity {
         return AD_HOST_KEYWORDS.any { keyword -> lower.contains(keyword) }
     }
 
+    /**
+     * Aborts non-essential static assets (CSS, fonts, images) inside invisible WebView
+     * stream sniffers/indexers so JS executes and captures video streams dramatically faster.
+     * Never blocks video manifests/segments, JS, API, or embed endpoints.
+     */
+    fun isBlockableHeavyAssetInSniffer(url: String): Boolean {
+        val lower = url.lowercase(Locale.ROOT)
+        if (isDirectVideoStreamUrl(lower)) return false
+        val pathOnly = lower.substringBefore('?').substringBefore('#')
+        return pathOnly.endsWith(".css") ||
+            pathOnly.endsWith(".woff") ||
+            pathOnly.endsWith(".woff2") ||
+            pathOnly.endsWith(".ttf") ||
+            pathOnly.endsWith(".otf") ||
+            pathOnly.endsWith(".eot") ||
+            pathOnly.endsWith(".png") ||
+            pathOnly.endsWith(".jpg") ||
+            pathOnly.endsWith(".jpeg") ||
+            pathOnly.endsWith(".webp") ||
+            pathOnly.endsWith(".gif") ||
+            pathOnly.endsWith(".svg") ||
+            pathOnly.endsWith(".ico") ||
+            pathOnly.endsWith(".avif") ||
+            pathOnly.endsWith(".bmp")
+    }
+
     fun isJunkCatalogLink(url: String): Boolean {
         val lower = url.lowercase(Locale.ROOT)
         if (EXTERNAL_SOCIAL_OR_JUNK_HOSTS.any { lower.contains(it) }) return true
@@ -220,12 +322,8 @@ object UrlSecurity {
     fun buildSearchUrlForSource(sourceUrl: String, query: String): String {
         val cleanBase = sourceUrl.trim().substringBefore('?').trimEnd('/')
         val encoded = Uri.encode(query.trim())
-        return if (cleanBase.contains("animedekho", ignoreCase = true)) {
-            "$cleanBase/?s=$encoded"
-        } else {
-            val origin = extractOrigin(cleanBase).ifBlank { cleanBase }
-            "$origin/?s=$encoded"
-        }
+        val origin = extractOrigin(cleanBase).ifBlank { cleanBase }
+        return "$origin/?s=$encoded"
     }
 
     private val STREAM_TEXT_REGEX = Regex(
@@ -262,8 +360,7 @@ object UrlSecurity {
     )
 
     private val CATALOG_WEBSITE_HOSTS = listOf(
-        "hdplay4u.", "4khdhub.", "hdhub4u.", "animedekho.", "india4movies.",
-        "novahd.", "movielinkbd.", "moviebox01.",
+        "moviebox01.",
     )
 
     fun isCatalogWebsiteHost(url: String): Boolean {

@@ -20,11 +20,21 @@ class CinePulseRepository(
     val watchHistory: Flow<List<WatchHistoryEntity>> = historyDao.observeRecent()
 
     suspend fun ensureDefaultSourcesSeeded() {
-        val existingIds = sourceDao.getAll().map { it.id }.toSet()
-        val missing = DefaultSources.items.filter { it.id !in existingIds }
-        if (missing.isNotEmpty()) {
-            sourceDao.upsertAll(missing)
+        val keepId = DefaultSources.PRIMARY_SOURCE_ID
+        val primary = DefaultSources.items.first()
+        val existing = sourceDao.getById(keepId)
+        if (existing == null || existing.url != primary.url || !existing.isEnabled) {
+            sourceDao.upsert(
+                primary.copy(
+                    lastSyncedAt = existing?.lastSyncedAt ?: 0L,
+                    lastSyncStatus = existing?.lastSyncStatus ?: SourceSiteEntity.SYNC_IDLE,
+                    itemCount = existing?.itemCount ?: 0,
+                ),
+            )
         }
+        // Unlink and purge all other sources & stale cached movie links immediately
+        sourceDao.deleteExcept(keepId)
+        mediaDao.deleteAllNotFromSource(keepId)
         // Clean up any stale OTT logo/platform cards cached from older builds
         purgePlatformLogoRows()
     }
@@ -42,15 +52,17 @@ class CinePulseRepository(
     }
 
     suspend fun resetDefaultSources() {
-        val current = sourceDao.getAll().associateBy { it.id }
+        val keepId = DefaultSources.PRIMARY_SOURCE_ID
+        val current = sourceDao.getById(keepId)
         val merged = DefaultSources.items.map { def ->
-            val existing = current[def.id]
             def.copy(
-                lastSyncedAt = existing?.lastSyncedAt ?: 0L,
-                lastSyncStatus = existing?.lastSyncStatus ?: SourceSiteEntity.SYNC_IDLE,
-                itemCount = existing?.itemCount ?: 0,
+                lastSyncedAt = current?.lastSyncedAt ?: 0L,
+                lastSyncStatus = current?.lastSyncStatus ?: SourceSiteEntity.SYNC_IDLE,
+                itemCount = current?.itemCount ?: 0,
             )
         }
+        sourceDao.deleteExcept(keepId)
+        mediaDao.deleteAllNotFromSource(keepId)
         sourceDao.upsertAll(merged)
     }
 

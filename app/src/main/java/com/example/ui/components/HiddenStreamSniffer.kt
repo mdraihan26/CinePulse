@@ -38,6 +38,10 @@ import java.io.ByteArrayInputStream
 private const val HIDDEN_SNIFF_JS = """
 (function() {
   try {
+    window.open = function() { return null; };
+    window.alert = function() {};
+    window.confirm = function() { return false; };
+    window.prompt = function() { return null; };
     var found = [];
     var seen = {};
     function pushUrl(u) {
@@ -190,7 +194,7 @@ fun HiddenStreamSniffer(
             .mapNotNull { UrlSecurity.normalizeAndValidateHttpUrl(it) }
             .filter { !UrlSecurity.isAdOrPopupUrl(it) && !UrlSecurity.isTrailerOrSocialEmbedUrl(it) }
             .distinct()
-            .take(5)
+            .take(3)
     }
 
     if (safeQueue.isEmpty()) {
@@ -260,19 +264,18 @@ fun HiddenStreamSniffer(
         }
     }
 
-    // Per-candidate timeout: run JS sniffer periodically and advance if no stream appears
+    // Fast per-candidate sniff loop: checks early at 650ms and advances in ~5.4s max
     LaunchedEffect(activeUrl, isFinished) {
         if (isFinished) return@LaunchedEffect
-        repeat(7) { tick ->
-            delay(1800L)
+        delay(650L)
+        repeat(5) {
             if (isFinished || hasCaptured) return@LaunchedEffect
-            if (tick >= 1) {
-                try {
-                    webViewRef?.evaluateJavascript(HIDDEN_SNIFF_JS, null)
-                } catch (_: Throwable) {
-                    // Ignore transient eval issues
-                }
+            try {
+                webViewRef?.evaluateJavascript(HIDDEN_SNIFF_JS, null)
+            } catch (_: Throwable) {
+                // Ignore transient eval issues
             }
+            delay(950L)
         }
         advanceOrFinish()
     }
@@ -339,7 +342,9 @@ fun HiddenStreamSniffer(
                             request: WebResourceRequest?,
                         ): WebResourceResponse? {
                             val reqUrl = request?.url?.toString() ?: return null
-                            if (currentAdShield && UrlSecurity.isAdOrPopupUrl(reqUrl)) {
+                            if ((currentAdShield && UrlSecurity.isAdOrPopupUrl(reqUrl)) ||
+                                UrlSecurity.isBlockableHeavyAssetInSniffer(reqUrl)
+                            ) {
                                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                             }
                             if (UrlSecurity.isDirectVideoStreamUrl(reqUrl)) {

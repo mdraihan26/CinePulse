@@ -77,14 +77,12 @@ fun AnimeScreen(
         mediaItems
             .filter {
                 !com.example.data.SourceSyncEngine.isPlatformLogoTitle(it.title) && (
-                    it.sourceId == "animedekho" ||
-                        it.category.equals("Anime", true) ||
+                    it.category.equals("Anime", true) ||
                         it.title.contains("Anime", true)
                     )
             }
             .sortedWith(
-                compareByDescending<MediaItemEntity> { it.sourceId == "animedekho" }
-                    .thenByDescending { it.posterUrl.isNotBlank() }
+                compareByDescending<MediaItemEntity> { it.posterUrl.isNotBlank() }
                     .thenByDescending { it.discoveredAt },
             )
     }
