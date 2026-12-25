@@ -477,6 +477,48 @@ object SourceSyncEngine {
         return UrlSecurity.normalizeAndValidateHttpUrl(candidate)
     }
 
+    private val PLATFORM_LOGO_TITLES = setOf(
+        "netflix", "prime", "prime video", "primevideo", "amazon prime", "amazon prime video",
+        "jiohotstar", "jio hotstar", "hotstar", "disney+", "disney", "disney-", "disney plus",
+        "disney+ hotstar", "disney plus hotstar", "sonyliv", "sony liv", "sony", "zee5", "zee",
+        "hoichoi", "chorki", "bongo", "bongobd", "jiocinema", "jio cinema", "jio",
+        "mx player", "altbalaji", "ullu", "voot", "aha", "sunnxt", "sun nxt",
+        "apple tv", "apple tv+", "apple", "hbo", "hbo max", "hbomax", "max",
+        "hulu", "paramount", "paramount+", "peacock", "crunchyroll", "bilibili",
+        "viki", "rakuten", "rakuten viki", "viki rakuten", "funimation", "hidive",
+        "iqiyi", "wetv", "youku", "kocowa", "starz", "showtime", "tubi", "pluto",
+        "pluto tv", "colors", "star plus", "starplus", "dangal", "shemaroo", "eros now",
+        "erosnow", "lionsgate", "lionsgate play", "mubi", "shudder", "amc+", "discovery+",
+        "bollywood", "hollywood", "south", "tollywood", "kollywood", "dual audio",
+        "hindi dubbed", "web series", "tv shows", "movies", "anime", "latest",
+    )
+
+    private val PLATFORM_LOGO_SUBSTRINGS = listOf(
+        "rakuten viki", "viki rakuten", "disney+", "disney plus", "disney-",
+        "prime video", "jiohotstar", "jio hotstar", "sony liv", "sonyliv",
+        "hbo max", "apple tv+", "crunchyroll", "hoichoi", "jiocinema",
+        "zee5", "mx player", "sun nxt", "altbalaji", "lionsgate play",
+    )
+
+    fun isPlatformLogoTitle(title: String): Boolean {
+        val norm = title.lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9+\\- ]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (norm in PLATFORM_LOGO_TITLES) return true
+        val stripped = norm.replace(Regex("[+\\-]+"), "").trim()
+        if (stripped in PLATFORM_LOGO_TITLES) return true
+        // Catch short brand-only cards such as "Disney+ Shows", "Viki Originals", "SonyLiv OTT"
+        val words = norm.split(' ').filter { it.isNotBlank() }
+        if (words.size <= 3 && PLATFORM_LOGO_SUBSTRINGS.any { norm.contains(it) }) return true
+        if (words.size == 2 && words[0] in PLATFORM_LOGO_TITLES &&
+            words[1] in setOf("ott", "originals", "original", "shows", "movies", "series", "tv", "plus", "max", "live", "app", "channel", "hd")
+        ) {
+            return true
+        }
+        return false
+    }
+
     private fun isJunkTitle(title: String): Boolean {
         val lower = title.lowercase(Locale.ROOT).trim()
         val blocked = setOf(
@@ -486,6 +528,7 @@ object SourceSyncEngine {
             "hd", "sub", "dub", "new", "watch", "play", "download", "ongoing", "completed",
         )
         return lower in blocked ||
+            isPlatformLogoTitle(lower) ||
             lower.startsWith("join our ") ||
             Regex("""^(ep|episode)\s*\d+$""").matches(lower)
     }
@@ -503,7 +546,7 @@ object SourceSyncEngine {
 
     /**
      * Produces a crisp MovieBox-style headline title by stripping release tags, codecs,
-     * resolutions, and audio bitrate noise (e.g., "King (2026) HDTC 1080p [x264]" -> "King (2026)").
+     * resolutions, empty parentheses, and audio bitrate noise (e.g., "King (2026) ( )" -> "King (2026)").
      */
     fun displayTitle(raw: String): String {
         val cleaned = raw
@@ -513,7 +556,9 @@ object SourceSyncEngine {
             .replace(Regex("\\[.*?\\]"), " ")
             .replace(Regex("(?i)\\b(2160p|1080p|720p|480p|360p|4k|uhd|fhd|hdrip|hdtc|hdcam|camrip|v3cam|web[- ]?dl|webrip|bluray|brrip|hdtv|dvdrip|hevc|avc|x264|x265|10bit|hdr10?|dolby|atmos|aac|dd5\\.1|dd2\\.0|ddp5\\.1|esubs?|msubs?|hc[- ]?esub|dual audio|multi audio|full movie|unrated|extended|remastered|clean|nf|amzn|jiohotstar|hotstar|zee5|sonyliv)\\b"), " ")
             .replace(Regex("(?i)\\b(hindi|english|bangla|bengali|tamil|telugu|malayalam|kannada|punjabi|korean|japanese)\\s*(&|and|/)?\\s*(hindi|english|bangla|bengali|tamil|telugu|malayalam|kannada|punjabi|korean|japanese)?\\b"), " ")
-            .replace(Regex("(?i)\\(\\s*(clean|dual|multi|hindi|english|bangla|dd2\\.0|dd5\\.1|esub)\\s*\\)"), " ")
+            .replace(Regex("\\(\\s*[^0-9a-zA-Z]*\\s*\\)"), " ")
+            .replace(Regex("\\(\\s*(?:clean|dual|multi|hindi|english|bangla|dd2\\.0|dd5\\.1|esub)\\s*\\)", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\(\\s*\\)"), " ")
             .replace(Regex("\\s+[&+,/\\-]+\\s*$"), "")
             .replace(Regex("\\s+"), " ")
             .trim()

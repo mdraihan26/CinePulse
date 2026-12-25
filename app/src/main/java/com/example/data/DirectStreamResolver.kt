@@ -361,33 +361,10 @@ object DirectStreamResolver {
                 }
             }
 
-            // 2. Direct stream URLs inside scripts/JSON/base64
-            UrlSecurity.extractDirectStreamUrlsFromText(html).forEach { streamUrl ->
-                if (!directList.containsKey(streamUrl)) {
-                    val badge = UrlSecurity.detectStreamBadge(streamUrl)
-                    val hostTag = friendlyServerName(streamUrl, directList.size + 1)
-                    directList[streamUrl] = ResolvedStream(
-                        label = "$hostTag • $badge",
-                        serverName = hostTag,
-                        url = streamUrl,
-                        formatBadge = badge,
-                        qualityScore = computeQualityScore(streamUrl, badge),
-                        referer = pageOrigin,
-                        isDirectMedia = true,
-                    )
-                }
-            }
-            extractBase64Streams(html, pageOrigin).forEach { stream ->
-                if (!directList.containsKey(stream.url)) {
-                    val hostTag = friendlyServerName(stream.url, directList.size + 1)
-                    directList[stream.url] = stream.copy(
-                        label = "$hostTag • ${stream.formatBadge}",
-                        serverName = hostTag,
-                    )
-                }
-            }
+            // 2. Direct stream URLs inside scripts/JSON/JS-player-configs/base64
+            collectStreamsFromHtml(html, pageOrigin, directList)
 
-            // 3. Player <iframe> embeds (unwrap 1 hop quietly!)
+            // 3. Player <iframe> embeds & JS data-embed/data-player attributes (unwrap 1 hop quietly!)
             val iframeCandidates = LinkedHashSet<String>()
             doc.select("iframe[src], iframe[data-src], iframe[data-litespeed-src]").forEach { iframe ->
                 val raw = iframe.attr("abs:src")
@@ -396,6 +373,28 @@ object DirectStreamResolver {
                 val abs = resolveAbsUrl(raw, safePage) ?: return@forEach
                 if (UrlSecurity.isLikelyPlayerEmbedUrl(abs, pageOrigin)) {
                     iframeCandidates.add(abs)
+                }
+            }
+            doc.select("[data-embed], [data-player], [data-video], [data-stream], [data-server-url]").forEach { node ->
+                listOf("data-embed", "data-player", "data-video", "data-stream", "data-server-url").forEach { attr ->
+                    val raw = node.attr(attr).trim()
+                    if (raw.isBlank()) return@forEach
+                    val abs = resolveAbsUrl(raw, safePage) ?: return@forEach
+                    if (UrlSecurity.isDirectVideoStreamUrl(abs) && !directList.containsKey(abs)) {
+                        val badge = UrlSecurity.detectStreamBadge(abs)
+                        val hostTag = friendlyServerName(abs, directList.size + 1)
+                        directList[abs] = ResolvedStream(
+                            label = "$hostTag • $badge",
+                            serverName = hostTag,
+                            url = abs,
+                            formatBadge = badge,
+                            qualityScore = computeQualityScore(abs, badge) + 8,
+                            referer = pageOrigin,
+                            isDirectMedia = true,
+                        )
+                    } else if (UrlSecurity.isLikelyPlayerEmbedUrl(abs, pageOrigin)) {
+                        iframeCandidates.add(abs)
+                    }
                 }
             }
 
@@ -444,9 +443,11 @@ object DirectStreamResolver {
             val epRegex = Regex("(?i)(episode|ep\\s*\\d+|s\\d+\\s*e\\d+|part\\s*\\d+|season\\s*\\d+|480p|720p|1080p|4k|watch now|play now|server\\s*\\d+)")
             val externalServerHints = listOf(
                 "hubcloud", "hubdrive", "hubcdn", "vcloud", "gdflix", "hdstream4u",
-                "streamwish", "vidhide", "filemoon", "streamtape", "dood", "voe",
+                "streamwish", "strwish", "vidhide", "filemoon", "streamtape", "dood", "voe",
                 "mixdrop", "mp4upload", "pixeldrain", "gofile", "fastdl", "gamerxyt",
-                "workers.dev", "r2.dev", "fsl",
+                "workers.dev", "r2.dev", "fsl", "as-cdn", "zephyrflick", "short.icu",
+                "rubystm", "vidmoly", "uqload", "vidspeed", "embedrise", "streamhg",
+                "hglink", "playnixes", "vidnest", "megaplay", "kwik",
             )
             val directButtonTextRegex = Regex("(?i)(instant|10gbps|fsl|pixelserver|direct|watch online|play now|cloud download|download here)")
             val serverHopCandidates = LinkedHashSet<String>()
@@ -505,18 +506,21 @@ object DirectStreamResolver {
             }
 
             // Quietly follow up to 2 hops on cloud/stream wrappers (HubCloud -> FSL / PixelServer / MP4 / M3U8)
+            // including <meta http-equiv="refresh"> and JS window.location redirects.
             if (directList.isEmpty() && serverHopCandidates.isNotEmpty()) {
                 val secondHopQueue = LinkedHashSet<Pair<String, String>>() // url to referer
-                serverHopCandidates.take(3).forEachIndexed { idx, serverUrl ->
+                serverHopCandidates.take(4).forEachIndexed { idx, serverUrl ->
                     val hopOrigin = UrlSecurity.extractOrigin(serverUrl)
-                    val hopHtml = fetchHtml(serverUrl, referer = safePage) ?: return@forEachIndexed
-                    collectStreamsFromHtml(hopHtml, hopOrigin.ifBlank { pageOrigin }, directList)
-                    val hopDoc = Jsoup.parse(hopHtml, serverUrl)
-                    hopDoc.select("a[href], iframe[src], iframe[data-src]").forEach { el ->
+                    val (finalHopUrl, hopHtml) = fetchHtmlFollowingMetaAndJs(serverUrl, referer = safePage)
+                        ?: return@forEachIndexed
+                    val effectiveOrigin = UrlSecurity.extractOrigin(finalHopUrl).ifBlank { hopOrigin }.ifBlank { pageOrigin }
+                    collectStreamsFromHtml(hopHtml, effectiveOrigin, directList)
+                    val hopDoc = Jsoup.parse(hopHtml, finalHopUrl)
+                    hopDoc.select("a[href], iframe[src], iframe[data-src], video[src], video source[src]").forEach { el ->
                         val raw = el.attr("abs:href")
                             .ifBlank { el.attr("abs:src") }
                             .ifBlank { el.attr("data-src") }
-                        val nextUrl = resolveAbsUrl(raw, serverUrl) ?: return@forEach
+                        val nextUrl = resolveAbsUrl(raw, finalHopUrl) ?: return@forEach
                         if (UrlSecurity.isAdOrPopupUrl(nextUrl) || UrlSecurity.isTrailerOrSocialEmbedUrl(nextUrl)) return@forEach
                         if (UrlSecurity.isDirectVideoStreamUrl(nextUrl) && !directList.containsKey(nextUrl)) {
                             val badge = UrlSecurity.detectStreamBadge(nextUrl)
@@ -527,24 +531,24 @@ object DirectStreamResolver {
                                 url = nextUrl,
                                 formatBadge = badge,
                                 qualityScore = computeQualityScore("${el.text()} $nextUrl", badge) + 6,
-                                referer = hopOrigin.ifBlank { pageOrigin },
+                                referer = effectiveOrigin,
                                 isDirectMedia = true,
                             )
-                        } else if (secondHopQueue.size < 3 &&
+                        } else if (secondHopQueue.size < 4 &&
                             (externalServerHints.any { nextUrl.lowercase(Locale.ROOT).contains(it) } ||
                                 directButtonTextRegex.containsMatchIn(el.text()))
                         ) {
-                            secondHopQueue.add(nextUrl to serverUrl)
+                            secondHopQueue.add(nextUrl to finalHopUrl)
                         }
                     }
-                    if (embedList.size < 4 && UrlSecurity.isLikelyPlayerEmbedUrl(serverUrl, pageOrigin)) {
-                        val eName = friendlyEmbedName(serverUrl, embedList.size + idx + 1)
+                    if (embedList.size < 5 && UrlSecurity.isLikelyPlayerEmbedUrl(finalHopUrl, pageOrigin)) {
+                        val eName = friendlyEmbedName(finalHopUrl, embedList.size + idx + 1)
                         embedList.putIfAbsent(
-                            serverUrl,
+                            finalHopUrl,
                             ResolvedStream(
                                 label = eName,
                                 serverName = eName,
-                                url = serverUrl,
+                                url = finalHopUrl,
                                 formatBadge = "WEB",
                                 qualityScore = 8 - idx,
                                 referer = safePage,
@@ -556,10 +560,25 @@ object DirectStreamResolver {
 
                 // Hop 2: follow FSL / Instant / GamerXYT / Cloud links
                 if (directList.isEmpty() && secondHopQueue.isNotEmpty()) {
-                    secondHopQueue.take(2).forEach { (hop2Url, ref) ->
-                        val hop2Html = fetchHtml(hop2Url, referer = ref) ?: return@forEach
-                        val hop2Origin = UrlSecurity.extractOrigin(hop2Url)
-                        collectStreamsFromHtml(hop2Html, hop2Origin.ifBlank { ref }, directList)
+                    secondHopQueue.take(3).forEach { (hop2Url, ref) ->
+                        val (finalHop2Url, hop2Html) = fetchHtmlFollowingMetaAndJs(hop2Url, referer = ref) ?: return@forEach
+                        val hop2Origin = UrlSecurity.extractOrigin(finalHop2Url).ifBlank { ref }
+                        collectStreamsFromHtml(hop2Html, hop2Origin, directList)
+                        if (embedList.size < 5 && UrlSecurity.isLikelyPlayerEmbedUrl(finalHop2Url, pageOrigin)) {
+                            val eName = friendlyEmbedName(finalHop2Url, embedList.size + 1)
+                            embedList.putIfAbsent(
+                                finalHop2Url,
+                                ResolvedStream(
+                                    label = eName,
+                                    serverName = eName,
+                                    url = finalHop2Url,
+                                    formatBadge = "WEB",
+                                    qualityScore = 6,
+                                    referer = ref,
+                                    isDirectMedia = false,
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -591,6 +610,10 @@ object DirectStreamResolver {
             )
         }
 
+    private val JS_PLAYER_CONFIG_REGEX = Regex(
+        """(?i)(?:file|src|hls|video_url|streamUrl|stream_url)\s*[:=]\s*["'](https?:\\?/\\?/[^"'\s<>]+)["']""",
+    )
+
     private fun collectStreamsFromHtml(
         html: String,
         referer: String,
@@ -606,6 +629,27 @@ object DirectStreamResolver {
                     url = unwrapped,
                     formatBadge = badge,
                     qualityScore = computeQualityScore(unwrapped, badge) + 4,
+                    referer = referer,
+                    isDirectMedia = true,
+                )
+            }
+        }
+        val unescaped = html.replace("\\/", "/")
+        JS_PLAYER_CONFIG_REGEX.findAll(unescaped).forEach { match ->
+            val candidate = UrlSecurity.normalizeAndValidateHttpUrl(match.groupValues[1]) ?: return@forEach
+            if (!UrlSecurity.isAdOrPopupUrl(candidate) &&
+                !UrlSecurity.isTrailerOrSocialEmbedUrl(candidate) &&
+                (UrlSecurity.isDirectVideoStreamUrl(candidate) || candidate.contains("master.txt", true)) &&
+                !directList.containsKey(candidate)
+            ) {
+                val badge = UrlSecurity.detectStreamBadge(candidate)
+                val hostTag = friendlyServerName(candidate, directList.size + 1)
+                directList[candidate] = ResolvedStream(
+                    label = "$hostTag • $badge",
+                    serverName = hostTag,
+                    url = candidate,
+                    formatBadge = badge,
+                    qualityScore = computeQualityScore(candidate, badge) + 5,
                     referer = referer,
                     isDirectMedia = true,
                 )
@@ -643,7 +687,7 @@ object DirectStreamResolver {
                             .build()
                         probeClient.newCall(req).execute().use { resp ->
                             val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
-                            val ok = resp.code in 200..399
+                            val ok = resp.code in 200..399 || resp.code == 416 || resp.code == 405
                             stream.copy(
                                 isHealthy = ok,
                                 latencyMs = latency,
@@ -719,6 +763,41 @@ object DirectStreamResolver {
             }
         }
         return found
+    }
+
+    private val META_REFRESH_REGEX = Regex(
+        """(?i)<meta[^>]+http-equiv=["']?refresh["']?[^>]+content=["']?\d+\s*;\s*url=([^"'\s>]+)""",
+    )
+    private val JS_REDIRECT_REGEX = Regex(
+        """(?i)(?:window\.location(?:\.href)?|document\.location|location\.replace)\s*(?:=|\()\s*["'](https?://[^"'\s<>]+)["']""",
+    )
+
+    private fun fetchHtmlFollowingMetaAndJs(
+        initialUrl: String,
+        referer: String,
+        maxHops: Int = 2,
+    ): Pair<String, String>? {
+        var currentUrl = initialUrl
+        var currentRef = referer
+        repeat(maxHops + 1) {
+            val html = fetchHtml(currentUrl, referer = currentRef) ?: return null
+            val metaTarget = META_REFRESH_REGEX.find(html)?.groupValues?.getOrNull(1)
+            val jsTarget = if (metaTarget.isNullOrBlank()) {
+                JS_REDIRECT_REGEX.find(html)?.groupValues?.getOrNull(1)
+            } else null
+            val nextRaw = metaTarget ?: jsTarget
+            if (nextRaw.isNullOrBlank() || html.length > 60_000) {
+                return currentUrl to html
+            }
+            val nextUrl = resolveAbsUrl(nextRaw, currentUrl) ?: return currentUrl to html
+            if (nextUrl == currentUrl || UrlSecurity.isAdOrPopupUrl(nextUrl) || UrlSecurity.isTrailerOrSocialEmbedUrl(nextUrl)) {
+                return currentUrl to html
+            }
+            currentRef = currentUrl
+            currentUrl = nextUrl
+        }
+        val finalHtml = fetchHtml(currentUrl, referer = currentRef) ?: return null
+        return currentUrl to finalHtml
     }
 
     private fun fetchHtml(url: String, referer: String): String? {

@@ -25,6 +25,20 @@ class CinePulseRepository(
         if (missing.isNotEmpty()) {
             sourceDao.upsertAll(missing)
         }
+        // Clean up any stale OTT logo/platform cards cached from older builds
+        purgePlatformLogoRows()
+    }
+
+    private suspend fun purgePlatformLogoRows() {
+        val badIds = mediaDao.getAllSnapshot()
+            .filter { item ->
+                SourceSyncEngine.isPlatformLogoTitle(item.title) ||
+                    UrlSecurity.isJunkCatalogLink(item.pageUrl)
+            }
+            .map { it.id }
+        if (badIds.isNotEmpty()) {
+            badIds.chunked(200).forEach { chunk -> mediaDao.deleteByIds(chunk) }
+        }
     }
 
     suspend fun resetDefaultSources() {

@@ -431,7 +431,56 @@ fun TopTenPosterCard(
 }
 
 /**
- * MovieBox / AnimeDekho style widescreen card for "New Releases" and "Latest Episodes" shelves.
+ * Extracts crisp 2-letter audio code micro-chips (e.g., HI, EN, BN, TA, TE, JA) from item metadata.
+ */
+fun extractAudioCodes(item: MediaItemEntity): List<String> {
+    val combined = "${item.title} ${item.languageTag}"
+    val codes = LinkedHashSet<String>()
+    when {
+        item.languageTag.equals("Dual Audio", true) -> {
+            codes.add("HI")
+            codes.add("EN")
+        }
+        item.languageTag.equals("Hindi", true) -> codes.add("HI")
+        item.languageTag.equals("English", true) -> codes.add("EN")
+        item.languageTag.equals("Bangla", true) -> codes.add("BN")
+    }
+    if (combined.contains("Hindi", true)) codes.add("HI")
+    if (combined.contains("Tamil", true)) codes.add("TA")
+    if (combined.contains("Telugu", true)) codes.add("TE")
+    if (combined.contains("Malayalam", true)) codes.add("ML")
+    if (combined.contains("Kannada", true)) codes.add("KN")
+    if (combined.contains("English", true)) codes.add("EN")
+    if (combined.contains("Bangla", true) || combined.contains("Bengali", true)) codes.add("BN")
+    if (combined.contains("Korean", true)) codes.add("KO")
+    if (combined.contains("Japanese", true) || item.category == "Anime") codes.add("JA")
+    if (codes.isEmpty()) codes.add("HD")
+    return codes.take(4)
+}
+
+@Composable
+private fun MicroAudioChip(code: String) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(Color.Black.copy(alpha = 0.72f))
+            .border(0.6.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(4.dp))
+            .padding(horizontal = 4.dp, vertical = 1.5.dp),
+    ) {
+        Text(
+            text = code,
+            color = TextPrimary,
+            fontSize = 8.5.sp,
+            fontWeight = FontWeight.Bold,
+            lineHeight = 10.sp,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * Clean 16:9 widescreen card for "New Releases" shelf matching the reference Home layout:
+ * unobstructed artwork, bottom-left micro audio chips, crisp title & year/quality subtitle below.
  */
 @Composable
 fun WidescreenReleaseCard(
@@ -440,86 +489,236 @@ fun WidescreenReleaseCard(
     modifier: Modifier = Modifier,
 ) {
     val cleanTitle = remember(item.title) { SourceSyncEngine.displayTitle(item.title) }
-    Surface(
+    val audioCodes = remember(item.title, item.languageTag, item.category) { extractAudioCodes(item) }
+    val subtitleText = remember(item.yearTag, item.qualityTag, item.category) {
+        buildString {
+            if (item.yearTag.isNotBlank()) append(item.yearTag)
+            if (item.qualityTag.isNotBlank()) {
+                if (isNotEmpty()) append(" • ")
+                append(item.qualityTag)
+            } else {
+                if (isNotEmpty()) append(" • ")
+                append(if (item.category == "Series") "Series" else item.category)
+            }
+        }
+    }
+    Column(
         modifier = modifier
-            .width(248.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .width(214.dp)
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .border(1.dp, ObsidianOutline.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
             .testTag("wide_card_${item.id}"),
-        color = ObsidianSurfaceContainer,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Column {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(ObsidianSurfaceHigh)
+                .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp)),
+        ) {
+            CinemaPosterImage(
+                posterUrl = item.posterUrl,
+                sourcePageUrl = item.pageUrl,
+                category = item.category,
+                contentDescription = cleanTitle,
+                modifier = Modifier.fillMaxSize(),
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .background(ObsidianSurfaceHigh),
+                    .height(48.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)),
+                        ),
+                    ),
+            )
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(horizontal = 7.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                CinemaPosterImage(
-                    posterUrl = item.posterUrl,
-                    sourcePageUrl = item.pageUrl,
-                    category = item.category,
-                    contentDescription = cleanTitle,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                audioCodes.forEach { code -> MicroAudioChip(code = code) }
+            }
+        }
+        Column(modifier = Modifier.padding(horizontal = 2.dp)) {
+            Text(
+                text = cleanTitle,
+                color = TextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitleText,
+                color = TextSecondary,
+                fontSize = 11.sp,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/**
+ * Compact 3-column portrait movie/series card matching the reference "Now playing" grid:
+ * crisp poster, tiny corner format/rating badges, bottom-left micro audio pills, clean 1-line title.
+ */
+@Composable
+fun CompactMovieGridCard(
+    item: MediaItemEntity,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cleanTitle = remember(item.title) { SourceSyncEngine.displayTitle(item.title) }
+    val audioCodes = remember(item.title, item.languageTag, item.category) { extractAudioCodes(item) }
+    val seasonBadge = remember(item.title) {
+        Regex("(?i)(s\\d{1,2}(?:\\s*[-–]\\s*s\\d{1,2}|\\s*ep?\\d{1,2})?)")
+            .find(item.title)?.value?.uppercase()?.replace(" ", "")
+    }
+    val topRightBadge = when {
+        item.isNew -> "NEW" to CinemaCoral
+        item.category == "Anime" -> "ANI" to RoseAnime
+        item.qualityTag.equals("4K", true) -> "4K" to EmeraldLive
+        item.qualityTag.isNotBlank() -> item.qualityTag.take(5).uppercase() to ObsidianBg.copy(alpha = 0.8f)
+        else -> "HD" to ObsidianBg.copy(alpha = 0.72f)
+    }
+    val subtitleText = remember(item.yearTag, item.category, seasonBadge) {
+        buildString {
+            if (item.yearTag.isNotBlank()) append(item.yearTag)
+            val tail = seasonBadge ?: when (item.category) {
+                "Anime" -> "Anime"
+                "Series" -> "Series"
+                else -> "Movie"
+            }
+            if (isNotEmpty()) append(" • ")
+            append(tail)
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .testTag("grid_card_${item.id}"),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.68f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(ObsidianSurfaceHigh)
+                .border(0.7.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(10.dp)),
+        ) {
+            CinemaPosterImage(
+                posterUrl = item.posterUrl,
+                sourcePageUrl = item.pageUrl,
+                category = item.category,
+                contentDescription = cleanTitle,
+                modifier = Modifier.fillMaxSize(),
+            )
+            // Crisp bottom gradient scrim for micro language pills
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f)),
+                        ),
+                    ),
+            )
+            // Top-left format pill (only if 4K / BluRay / WEB-DL)
+            if (item.qualityTag.equals("4K", true) ||
+                item.qualityTag.equals("BluRay", true) ||
+                item.qualityTag.equals("WEB-DL", true)
+            ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, ObsidianBg.copy(alpha = 0.82f)),
-                            ),
-                        ),
-                )
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        .align(Alignment.TopStart)
+                        .padding(5.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(SkyBangla.copy(alpha = 0.88f))
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
                 ) {
-                    if (item.qualityTag.isNotBlank()) {
-                        SmallPill(text = item.qualityTag, background = AmberGold.copy(alpha = 0.9f), content = ObsidianBg)
-                    }
-                    SmallPill(
-                        text = when {
-                            item.category == "Anime" -> "Anime"
-                            item.languageTag == "Dual Audio" -> "HI • EN"
-                            else -> item.languageTag.take(2).uppercase()
-                        },
-                        background = ObsidianBg.copy(alpha = 0.78f),
-                        content = TextPrimary,
+                    Text(
+                        text = if (item.qualityTag.equals("4K", true)) "4K" else "HD+",
+                        color = ObsidianBg,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(CinemaCoral.copy(alpha = 0.88f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(24.dp))
+            }
+            // Top-right compact badge
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(5.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(topRightBadge.second)
+                    .border(0.5.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+            ) {
+                Text(
+                    text = topRightBadge.first,
+                    color = if (topRightBadge.second == EmeraldLive) ObsidianBg else TextPrimary,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+            }
+            // Bottom-left season badge + micro audio pills
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(5.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                if (!seasonBadge.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(AmberGold)
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = seasonBadge,
+                            color = ObsidianBg,
+                            fontSize = 7.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    audioCodes.take(3).forEach { code -> MicroAudioChip(code = code) }
                 }
             }
-            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                Text(
-                    text = cleanTitle,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = buildString {
-                        append(if (item.category == "Series") "Web Series" else item.category)
-                        if (item.yearTag.isNotBlank()) append("  •  ${item.yearTag}")
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
-                    maxLines = 1,
-                )
-            }
+        }
+        Column(modifier = Modifier.padding(horizontal = 1.dp)) {
+            Text(
+                text = cleanTitle,
+                color = TextPrimary,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitleText,
+                color = TextSecondary,
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

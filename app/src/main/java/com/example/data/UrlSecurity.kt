@@ -164,10 +164,22 @@ object UrlSecurity {
         )
         val firstSegment = path.removePrefix("/").substringBefore('/')
         val segments = path.removePrefix("/").split('/')
-        if (firstSegment in setOf("category", "tag", "author", "genre", "page", "date", "search", "az-list", "filter")) {
+        if (firstSegment in setOf(
+                "category", "tag", "author", "genre", "page", "date", "search",
+                "az-list", "filter", "ott", "platform", "platforms", "network",
+                "networks", "provider", "providers", "studio", "studios", "channel",
+                "channels", "streaming", "collection", "collections", "franchise",
+            )
+        ) {
             return true
         }
-        if (segments.any { it in exactJunkSegments }) return true
+        if (segments.any {
+                it in exactJunkSegments ||
+                    it in setOf("ott", "platform", "platforms", "network", "provider", "studio", "channel")
+            }
+        ) {
+            return true
+        }
         if (path.startsWith("/page/") || path.endsWith("/feed")) return true
         return false
     }
@@ -238,10 +250,14 @@ object UrlSecurity {
         "embed", "player", "stream", "vid", "play", "watch", "hls", "jw", "m3u8",
         "filemoon", "streamtape", "dood", "voe", "mixdrop", "mp4upload", "vidsrc",
         "vidplay", "megacloud", "rapid-cloud", "ok.ru", "sibnet", "abyss", "luluvid",
-        "streamwish", "vidhide", "embedwish", "wishfast", "awish", "hubcloud",
-        "hubdrive", "hubcdn", "hdstream4u", "vcloud", "gdflix", "pixeldrain",
+        "streamwish", "strwish", "sfastwish", "vidhide", "embedwish", "wishfast", "awish",
+        "hubcloud", "hubdrive", "hubcdn", "hdstream4u", "vcloud", "gdflix", "pixeldrain",
         "gofile", "fastdl", "filelions", "moonplayer", "doodstream", "upstream",
         "vtube", "guccihide", "gamerxyt", "workers.dev", "r2.dev", "fsl",
+        "as-cdn", "zephyrflick", "short.icu", "rubystm", "smoothpre", "vidmoly",
+        "uqload", "vidspeed", "embedrise", "cloudemb", "myvidplay", "playnixes",
+        "streamhg", "hglink", "rpmplay", "vidnest", "vidlink", "embedsu", "2embed",
+        "autoembed", "multiembed", "smashystream", "megaplay", "kwik", "hdplay4u",
     )
 
     fun isTrailerOrSocialEmbedUrl(url: String): Boolean {
@@ -258,16 +274,54 @@ object UrlSecurity {
             lower.contains("telegram")
     }
 
+    private val NON_PLAYER_EMBED_NOISE = listOf(
+        "google.com/recaptcha", "challenges.cloudflare", "gstatic.com", "fonts.googleapis.com",
+        "carousel", "slider", "marquee", "banner", "header", "navbar", "footer", "sidebar",
+        "widget", "trending", "latest", "related", "comment", "disqus", "facebook.com",
+        "instagram.com", "twitter.com", "translate", "analytics", "googletagmanager",
+        "telegram", "t.me", "whatsapp", "discord", "share", "like", "subscribe", "adserver",
+    )
+
+    private val REAL_EMBED_PATH_HINTS = listOf(
+        "/embed", "/player", "/watch", "/stream", "/video", "/e/", "/v/", "/d/",
+        "m3u8", "hls", "jwplayer", "videojs", "plyr", "vid", "play",
+    )
+
+    /**
+     * Returns true only when [url] points to a specific movie/episode/watch page
+     * (never a bare homepage, search page, or OTT category browse page).
+     */
+    fun isRealMovieDetailUrl(url: String): Boolean {
+        if (!isSafeHttpUrl(url) || isAdOrPopupUrl(url) || isTrailerOrSocialEmbedUrl(url)) return false
+        if (isJunkCatalogLink(url)) return false
+        val uri = try { Uri.parse(url.lowercase(Locale.ROOT)) } catch (_: Exception) { return false }
+        val path = uri.path.orEmpty().trim('/')
+        return path.length >= 4 && !path.equals("home", ignoreCase = true)
+    }
+
     fun isLikelyPlayerEmbedUrl(url: String, pageOrigin: String): Boolean {
         val lower = url.lowercase(Locale.ROOT)
         if (!isSafeHttpUrl(url) || isAdOrPopupUrl(lower)) return false
         if (isTrailerOrSocialEmbedUrl(lower)) return false
-        if (lower.contains("google.com/recaptcha") || lower.contains("challenges.cloudflare")) return false
-        if (lower.contains("gstatic.com") || lower.contains("fonts.googleapis.com")) return false
-        if (pageOrigin.isNotBlank() && extractOrigin(url).equals(pageOrigin, ignoreCase = true)) {
-            return true
+        if (NON_PLAYER_EMBED_NOISE.any { lower.contains(it) }) return false
+        val uri = try { Uri.parse(lower) } catch (_: Exception) { return false }
+        val path = uri.path.orEmpty().trimEnd('/')
+        val host = uri.host.orEmpty()
+        // Never treat a bare website homepage (like https://new19.hdhub4u.cl/) as a video player!
+        if (path.isBlank() && uri.query.isNullOrBlank()) return false
+        // Reject OTT category/platform browse paths
+        if (path.startsWith("/ott/") || path.startsWith("/platform/") || path.startsWith("/category/") || path.startsWith("/tag/")) {
+            return false
         }
-        return PLAYER_EMBED_HINTS.any { lower.contains(it) }
+        // Known external streaming/player hosts always pass
+        val matchesKnownHost = PLAYER_EMBED_HINTS.any { host.contains(it) }
+        if (matchesKnownHost) return true
+        // For same-origin or unknown hosts, require an explicit video/embed/player path hint
+        val matchesPathHint = REAL_EMBED_PATH_HINTS.any { path.contains(it) || lower.contains("?$it") }
+        if (pageOrigin.isNotBlank() && extractOrigin(url).equals(pageOrigin, ignoreCase = true)) {
+            return matchesPathHint
+        }
+        return matchesPathHint
     }
 
     fun isSameSite(targetUrl: String, siteUrl: String): Boolean {

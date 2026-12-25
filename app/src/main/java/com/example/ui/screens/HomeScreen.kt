@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,20 +22,19 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Whatshot
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,20 +49,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.MediaItemEntity
 import com.example.data.SourceSyncEngine
 import com.example.data.WatchHistoryEntity
-import com.example.ui.components.CinemaPosterImage
+import com.example.ui.components.CompactMovieGridCard
 import com.example.ui.components.ContinueWatchingCard
 import com.example.ui.components.MediaPosterCard
 import com.example.ui.components.TopTenPosterCard
@@ -73,21 +77,58 @@ import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianOutline
 import com.example.ui.theme.ObsidianSurfaceContainer
+import com.example.ui.theme.ObsidianSurfaceHigh
 import com.example.ui.theme.RoseAnime
 import com.example.ui.theme.SkyBangla
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
-private val HOME_FILTERS = listOf("All", "Top 10", "4K", "Hindi", "Anime", "Bangla", "English", "Series", "New")
+private data class HomeFilterChipSpec(
+    val id: String,
+    val label: String,
+    val dotLetter: String? = null,
+    val dotColor: Color = CinemaCoral,
+)
 
+/**
+ * Separate renamed collection pills (no OTT logo cards ever appear inside the movie grid!).
+ */
+private val HOME_FILTER_CHIPS = listOf(
+    HomeFilterChipSpec(id = "All", label = "Latest"),
+    HomeFilterChipSpec(id = "Originals", label = "Originals", dotLetter = "O", dotColor = CinemaCoral),
+    HomeFilterChipSpec(id = "PrimePicks", label = "Prime Picks", dotLetter = "P", dotColor = SkyBangla),
+    HomeFilterChipSpec(id = "HotPicks", label = "Hot Picks", dotLetter = "H", dotColor = RoseAnime),
+    HomeFilterChipSpec(id = "Classic", label = "Classics", dotLetter = "C", dotColor = AmberGold),
+    HomeFilterChipSpec(id = "English", label = "Hollywood"),
+    HomeFilterChipSpec(id = "Hindi", label = "Bollywood"),
+    HomeFilterChipSpec(id = "Anime", label = "Anime"),
+    HomeFilterChipSpec(id = "Bangla", label = "Bangla"),
+    HomeFilterChipSpec(id = "Series", label = "Series"),
+    HomeFilterChipSpec(id = "4K", label = "4K UHD"),
+    HomeFilterChipSpec(id = "Top 10", label = "Top 10"),
+)
+
+/**
+ * Clean MovieBox / HDPlay4u style Home interface:
+ * 1. Compact top bar (CinePulse logo + Phone Video / Direct Link / Sync).
+ * 2. Full-width rounded Search bar ("Title, year, genre, lang...").
+ * 3. Horizontal Latest + renamed collection & genre pill row (zero OTT logo posters in movie grid!).
+ * 4. "New Releases" horizontal widescreen 16:9 shelf with micro audio chips.
+ * 5. "Now playing" 3-column compact portrait poster grid with count indicator.
+ * 6. Curated horizontal shelves below (Top 10, Anime Zone, Bangla, Hindi, English, Series).
+ */
 @Composable
 fun HomeScreen(
     mediaItems: List<MediaItemEntity>,
     watchHistory: List<WatchHistoryEntity>,
     activeFilter: String,
+    searchQuery: String = "",
+    isSearchingOnline: Boolean = false,
     isSyncingAll: Boolean,
     adShieldEnabled: Boolean,
     onSelectFilter: (String) -> Unit,
+    onSearchQueryChange: (String) -> Unit = {},
+    onSearchOnline: (String) -> Unit = {},
     onSyncAll: () -> Unit,
     onOpenPlayUrl: () -> Unit,
     onPickLocalVideo: () -> Unit,
@@ -96,11 +137,18 @@ fun HomeScreen(
     onOpenHistory: (WatchHistoryEntity) -> Unit,
     contentPadding: PaddingValues,
 ) {
-    val baseItems = mediaItems
+    // Defense-in-depth: never let any platform/OTT logo title sneak into Home shelves or grid
+    val baseItems = remember(mediaItems) {
+        mediaItems.filterNot { SourceSyncEngine.isPlatformLogoTitle(it.title) }
+    }
 
     val topTenItems = remember(baseItems) {
         baseItems
-            .sortedWith(compareByDescending<MediaItemEntity> { it.isNew }.thenByDescending { it.qualityTag.contains("4K") || it.qualityTag.contains("1080p") }.thenByDescending { it.discoveredAt })
+            .sortedWith(
+                compareByDescending<MediaItemEntity> { it.isNew }
+                    .thenByDescending { it.qualityTag.contains("4K", true) || it.qualityTag.contains("1080p", true) }
+                    .thenByDescending { it.discoveredAt },
+            )
             .take(10)
     }
 
@@ -110,7 +158,7 @@ fun HomeScreen(
                 it.languageTag.equals("Dual Audio", true) ||
                 it.title.contains("Hindi", true) ||
                 it.sourceId == "india4movies"
-        }.take(16)
+        }
     }
 
     val animeItems = remember(baseItems) {
@@ -118,7 +166,7 @@ fun HomeScreen(
             it.category.equals("Anime", true) ||
                 it.sourceId == "animedekho" ||
                 it.title.contains("Anime", true)
-        }.take(16)
+        }
     }
 
     val banglaMovies = remember(baseItems) {
@@ -127,7 +175,7 @@ fun HomeScreen(
                 it.sourceId == "movielinkbd" ||
                 it.title.contains("Bangla", true) ||
                 it.title.contains("Bengali", true)
-        }.take(16)
+        }
     }
 
     val englishMovies = remember(baseItems) {
@@ -136,7 +184,7 @@ fun HomeScreen(
                 it.languageTag.equals("Dual Audio", true) ||
                 it.title.contains("English", true) ||
                 it.title.contains("Hollywood", true)
-        }.take(16)
+        }
     }
 
     val seriesItems = remember(baseItems) {
@@ -145,7 +193,7 @@ fun HomeScreen(
                 it.title.contains("Season", true) ||
                 it.title.contains("Episode", true) ||
                 it.title.contains("Series", true)
-        }.take(16)
+        }
     }
 
     val fourKItems = remember(baseItems) {
@@ -154,13 +202,34 @@ fun HomeScreen(
                 it.title.contains("4K", true) ||
                 it.title.contains("2160p", true) ||
                 it.sourceId == "4khdhub"
-        }.take(24)
+        }
     }
 
-    val newReleasesWide = remember(baseItems) { baseItems.take(10) }
+    val originalsItems = remember(baseItems) {
+        baseItems.filter { it.category == "Series" || it.qualityTag.contains("1080p", true) || it.qualityTag.contains("4K", true) }
+    }
 
-    val filteredMedia = remember(baseItems, activeFilter) {
+    val primePicksItems = remember(baseItems) {
+        baseItems.filter { it.languageTag == "Dual Audio" || it.languageTag == "English" || it.languageTag == "Hindi" }
+    }
+
+    val hotPicksItems = remember(baseItems) {
+        baseItems.filter { it.isNew }.ifEmpty { topTenItems }
+    }
+
+    val classicsItems = remember(baseItems) {
+        baseItems.filter { it.languageTag == "Bangla" || it.yearTag.toIntOrNull()?.let { y -> y < 2025 } == true }
+            .ifEmpty { banglaMovies }
+    }
+
+    val newReleasesWide = remember(baseItems) { baseItems.take(12) }
+
+    val filteredByChip = remember(baseItems, activeFilter) {
         when (activeFilter) {
+            "Originals" -> originalsItems
+            "PrimePicks" -> primePicksItems
+            "HotPicks" -> hotPicksItems
+            "Classic" -> classicsItems
             "Top 10" -> topTenItems
             "4K" -> fourKItems
             "Hindi" -> hindiMovies
@@ -173,9 +242,28 @@ fun HomeScreen(
         }
     }
 
-    val pairRows = remember(filteredMedia) { filteredMedia.chunked(2) }
-    val newCount = remember(mediaItems) { mediaItems.count { it.isNew } }
-    val showCategorizedShelves = activeFilter == "All" && baseItems.isNotEmpty()
+    val trimmedQuery = searchQuery.trim()
+    val filteredMedia = remember(filteredByChip, trimmedQuery) {
+        if (trimmedQuery.isBlank()) {
+            filteredByChip
+        } else {
+            val q = trimmedQuery.lowercase()
+            filteredByChip.filter { item ->
+                item.title.lowercase().contains(q) ||
+                    item.yearTag.contains(q) ||
+                    item.languageTag.lowercase().contains(q) ||
+                    item.category.lowercase().contains(q) ||
+                    item.qualityTag.lowercase().contains(q)
+            }
+        }
+    }
+
+    val gridRows3 = remember(filteredMedia) { filteredMedia.chunked(3) }
+    val activeChipLabel = remember(activeFilter) {
+        HOME_FILTER_CHIPS.firstOrNull { it.id == activeFilter }?.label ?: "Now playing"
+    }
+    val showWideNewReleases = activeFilter == "All" && trimmedQuery.isBlank() && newReleasesWide.isNotEmpty()
+    val showExtraShelves = activeFilter == "All" && trimmedQuery.isBlank() && baseItems.isNotEmpty()
 
     LazyColumn(
         modifier = Modifier
@@ -183,339 +271,262 @@ fun HomeScreen(
             .background(ObsidianBg)
             .testTag("home_screen_list"),
         contentPadding = PaddingValues(
-            top = contentPadding.calculateTopPadding(),
+            top = contentPadding.calculateTopPadding() + 6.dp,
             bottom = contentPadding.calculateBottomPadding() + 28.dp,
         ),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Netflix-style Featured Spotlight Hero Header
-        item(key = "hero") {
-            val featured = remember(topTenItems) { topTenItems.firstOrNull() }
-            Box(
+        // 1. Compact Top Brand Bar (CinePulse + Local Video / Direct Link / Sync)
+        item(key = "top_brand_bar") {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (featured != null) 316.dp else 248.dp),
+                    .padding(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (featured != null) {
-                    CinemaPosterImage(
-                        posterUrl = featured.posterUrl,
-                        sourcePageUrl = featured.pageUrl,
-                        category = featured.category,
-                        contentDescription = featured.title,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    val preview = if (LocalInspectionMode.current) {
-                        painterResource(R.drawable.img_hero_cinema_1798180699659)
-                    } else {
-                        null
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Brush.linearGradient(listOf(CinemaCoral, AmberGold))),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            tint = ObsidianBg,
+                            modifier = Modifier.size(22.dp),
+                        )
                     }
-                    AsyncImage(
-                        model = R.drawable.img_hero_cinema_1798180699659,
-                        contentDescription = null,
-                        placeholder = preview,
-                        error = preview,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = TextPrimary,
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    ObsidianBg.copy(alpha = 0.62f),
-                                    ObsidianBg.copy(alpha = 0.22f),
-                                    ObsidianBg.copy(alpha = 0.8f),
-                                    ObsidianBg,
-                                ),
-                            ),
-                        ),
-                )
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    // Top brand bar
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(Brush.linearGradient(listOf(CinemaCoral, AmberGold))),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = null,
-                                    tint = ObsidianBg,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = stringResource(R.string.app_name),
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = TextPrimary,
-                                    fontWeight = FontWeight.ExtraBold,
-                                )
-                                if (adShieldEnabled) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Shield,
-                                            contentDescription = null,
-                                            tint = EmeraldLive,
-                                            modifier = Modifier.size(11.dp),
-                                        )
-                                        Text(
-                                            text = "In-App Shield ON",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = EmeraldLive,
-                                        )
-                                    }
-                                }
-                            }
-                        }
 
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
-                                onClick = onPickLocalVideo,
-                                modifier = Modifier.testTag("home_local_video_button"),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .background(ObsidianSurfaceContainer.copy(alpha = 0.85f))
-                                        .border(1.dp, ObsidianOutline, CircleShape),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.FolderOpen,
-                                        contentDescription = "Play phone video",
-                                        tint = TextPrimary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                            IconButton(
-                                onClick = onOpenPlayUrl,
-                                modifier = Modifier.testTag("home_play_url_button"),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .background(ObsidianSurfaceContainer.copy(alpha = 0.85f))
-                                        .border(1.dp, ObsidianOutline, CircleShape),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Link,
-                                        contentDescription = stringResource(R.string.action_play_url),
-                                        tint = TextPrimary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                            IconButton(
-                                onClick = onSyncAll,
-                                enabled = !isSyncingAll,
-                                modifier = Modifier.testTag("home_sync_all_button"),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .background(CinemaCoral.copy(alpha = 0.92f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (isSyncingAll) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            strokeWidth = 2.dp,
-                                            color = TextPrimary,
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Refresh,
-                                            contentDescription = stringResource(R.string.action_sync_all),
-                                            tint = TextPrimary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                }
-                            }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onPickLocalVideo,
+                        modifier = Modifier.testTag("home_local_video_button"),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(ObsidianSurfaceContainer)
+                                .border(0.8.dp, ObsidianOutline, RoundedCornerShape(10.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FolderOpen,
+                                contentDescription = "Play phone video",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(17.dp),
+                            )
                         }
                     }
-
-                    // Bottom hero content: Netflix spotlight when indexed items exist
-                    val featuredItem = remember(topTenItems) { topTenItems.firstOrNull() }
-                    if (featuredItem != null) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                HeroBadge(text = "FEATURED", color = CinemaCoral)
-                                HeroBadge(text = featuredItem.category.uppercase(), color = RoseAnime)
-                                if (featuredItem.languageTag.isNotBlank()) {
-                                    HeroBadge(text = featuredItem.languageTag.uppercase(), color = SkyBangla)
-                                }
-                                if (featuredItem.qualityTag.isNotBlank()) {
-                                    HeroBadge(text = featuredItem.qualityTag, color = AmberGold)
-                                }
-                            }
-                            Text(
-                                text = remember(featuredItem.title) { SourceSyncEngine.displayTitle(featuredItem.title) },
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = TextPrimary,
-                                maxLines = 2,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    IconButton(
+                        onClick = onOpenPlayUrl,
+                        modifier = Modifier.testTag("home_play_url_button"),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(ObsidianSurfaceContainer)
+                                .border(0.8.dp, ObsidianOutline, RoundedCornerShape(10.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Link,
+                                contentDescription = stringResource(R.string.action_play_url),
+                                tint = SkyBangla,
+                                modifier = Modifier.size(17.dp),
                             )
-                            Text(
-                                text = "${featuredItem.category}  •  Auto Best Server",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = TextSecondary,
-                            )
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Button(
-                                    onClick = { onOpenMedia(featuredItem) },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = CinemaCoral,
-                                        contentColor = TextPrimary,
-                                    ),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .height(48.dp)
-                                        .testTag("hero_featured_play_button"),
-                                ) {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
-                                    Spacer(Modifier.width(5.dp))
-                                    Text("Play", fontWeight = FontWeight.Bold)
-                                }
-                                OutlinedButton(
-                                    onClick = { onToggleBookmark(featuredItem) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .height(48.dp)
-                                        .testTag("hero_featured_mylist_button"),
-                                ) {
-                                    Icon(
-                                        imageVector = if (featuredItem.isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                                        contentDescription = null,
-                                        tint = if (featuredItem.isBookmarked) AmberGold else TextPrimary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(if (featuredItem.isBookmarked) "Saved" else "My List", color = TextPrimary)
-                                }
-                            }
                         }
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                HeroBadge(text = "TOP 10", color = CinemaCoral)
-                                HeroBadge(text = "HINDI", color = AmberGold)
-                                HeroBadge(text = "ANIME", color = RoseAnime)
-                                HeroBadge(text = "BANGLA", color = SkyBangla)
-                                HeroBadge(text = "ENGLISH", color = EmeraldLive)
+                    }
+                    IconButton(
+                        onClick = onSyncAll,
+                        enabled = !isSyncingAll,
+                        modifier = Modifier.testTag("home_sync_all_button"),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(CinemaCoral.copy(alpha = 0.92f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isSyncingAll) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(15.dp),
+                                    strokeWidth = 2.dp,
+                                    color = TextPrimary,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = stringResource(R.string.action_sync_all),
+                                    tint = TextPrimary,
+                                    modifier = Modifier.size(17.dp),
+                                )
                             }
-                            Text(
-                                text = "Stream everything right here.",
-                                style = MaterialTheme.typography.headlineLarge,
-                                color = TextPrimary,
-                            )
-                            Text(
-                                text = "Movies, Anime & Web Series • Auto Best Server",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextSecondary,
-                            )
                         }
                     }
                 }
             }
         }
 
-        // Category Tag Chips
-        item(key = "filters") {
+        // 2. Full-Width Rounded Search Bar ("Title, year, genre, lang...")
+        item(key = "home_search_bar") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp)
+                    .height(46.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(ObsidianSurfaceContainer)
+                    .border(1.dp, ObsidianOutline.copy(alpha = 0.85f), RoundedCornerShape(24.dp))
+                    .padding(horizontal = 14.dp)
+                    .testTag("home_search_bar"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = "Search",
+                    tint = TextSecondary,
+                    modifier = Modifier
+                        .size(19.dp)
+                        .clickable {
+                            if (trimmedQuery.length >= 2) onSearchOnline(trimmedQuery)
+                        },
+                )
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Title, year, genre, lang...",
+                            color = TextSecondary.copy(alpha = 0.8f),
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = onSearchQueryChange,
+                        singleLine = true,
+                        textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp),
+                        cursorBrush = SolidColor(CinemaCoral),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                if (trimmedQuery.length >= 2) onSearchOnline(trimmedQuery)
+                            },
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_search_input"),
+                    )
+                }
+                if (isSearchingOnline) {
+                    CircularProgressIndicator(
+                        color = AmberGold,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else if (searchQuery.isNotEmpty()) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Clear search",
+                        tint = TextSecondary,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clickable { onSearchQueryChange("") },
+                    )
+                }
+            }
+        }
+
+        // 3. Horizontal Filter & Renamed Collection Pill Row (separate from movie grid!)
+        item(key = "home_filter_pills") {
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 20.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(HOME_FILTERS) { filter ->
-                    val selected = filter == activeFilter
-                    val label = when {
-                        filter == "New" && newCount > 0 -> "New ($newCount)"
-                        filter == "Top 10" -> "Top 10"
-                        else -> filter
-                    }
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onSelectFilter(filter) },
-                        label = { Text(text = label, style = MaterialTheme.typography.labelLarge) },
-                        leadingIcon = if (filter == "Top 10") {
-                            {
-                                Icon(
-                                    Icons.Rounded.Whatshot,
-                                    contentDescription = null,
-                                    tint = if (selected) TextPrimary else CinemaCoral,
-                                    modifier = Modifier.size(16.dp),
-                                )
+                items(HOME_FILTER_CHIPS, key = { it.id }) { spec ->
+                    val selected = spec.id == activeFilter
+                    Surface(
+                        color = if (selected) ObsidianSurfaceHigh else ObsidianSurfaceContainer,
+                        shape = RoundedCornerShape(22.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(22.dp))
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) Color.White.copy(alpha = 0.45f) else ObsidianOutline.copy(alpha = 0.7f),
+                                shape = RoundedCornerShape(22.dp),
+                            )
+                            .clickable { onSelectFilter(spec.id) }
+                            .testTag("filter_chip_${spec.id.lowercase().replace(" ", "_")}"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(
+                                horizontal = if (spec.dotLetter != null) 10.dp else 14.dp,
+                                vertical = 8.dp,
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (spec.dotLetter != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(spec.dotColor.copy(alpha = 0.22f))
+                                        .border(0.8.dp, spec.dotColor.copy(alpha = 0.7f), RoundedCornerShape(6.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = spec.dotLetter,
+                                        color = spec.dotColor,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                    )
+                                }
                             }
-                        } else null,
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = CinemaCoral,
-                            selectedLabelColor = TextPrimary,
-                            containerColor = ObsidianSurfaceContainer,
-                            labelColor = TextSecondary,
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = selected,
-                            borderColor = ObsidianOutline,
-                            selectedBorderColor = CinemaCoral,
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.testTag("filter_chip_${filter.lowercase().replace(" ", "_")}"),
-                    )
+                            Text(
+                                text = spec.label,
+                                color = if (selected) TextPrimary else TextSecondary,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // Continue Watching Shelf
+        // 4. Continue Watching (only when user has watched something)
         item(key = "continue_section") {
-            AnimatedVisibility(visible = watchHistory.isNotEmpty()) {
+            AnimatedVisibility(visible = watchHistory.isNotEmpty() && trimmedQuery.isBlank()) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = stringResource(R.string.section_continue_watching),
-                        style = MaterialTheme.typography.titleLarge,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
                         color = TextPrimary,
-                        modifier = Modifier.padding(horizontal = 20.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp),
                     )
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         items(watchHistory.take(10), key = { it.id }) { entry ->
                             ContinueWatchingCard(
@@ -528,167 +539,73 @@ fun HomeScreen(
             }
         }
 
-        // Curated Horizontal Shelves (New Releases widescreen, Top 10, Hindi, Anime, Bangla, English, Series)
-        if (showCategorizedShelves) {
-            if (newReleasesWide.isNotEmpty()) {
-                item(key = "shelf_new_wide") {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ShelfHeader(
-                            title = "New Releases",
-                            accent = AmberGold,
-                            actionLabel = "See All",
-                            onAction = { onSelectFilter("New") },
-                        )
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 20.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            items(newReleasesWide, key = { "wide_${it.id}" }) { item ->
-                                WidescreenReleaseCard(
-                                    item = item,
-                                    onClick = { onOpenMedia(item) },
-                                )
-                            }
+        // 5. "New Releases" Widescreen Horizontal Shelf (matches reference screenshot!)
+        if (showWideNewReleases) {
+            item(key = "new_releases_wide") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "New Releases",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(newReleasesWide, key = { "wide_${it.id}" }) { item ->
+                            WidescreenReleaseCard(
+                                item = item,
+                                onClick = { onOpenMedia(item) },
+                            )
                         }
                     }
-                }
-            }
-
-            if (topTenItems.isNotEmpty()) {
-                item(key = "shelf_top10") {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ShelfHeader(
-                            title = "Top 10 Movies & Shows",
-                            accent = CinemaCoral,
-                            actionLabel = "See All",
-                            onAction = { onSelectFilter("Top 10") },
-                        )
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 20.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            itemsIndexed(topTenItems, key = { _, it -> "top_${it.id}" }) { idx, item ->
-                                TopTenPosterCard(
-                                    rank = idx + 1,
-                                    item = item,
-                                    onClick = { onOpenMedia(item) },
-                                    onToggleBookmark = { onToggleBookmark(item) },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (hindiMovies.isNotEmpty()) {
-                item(key = "shelf_hindi") {
-                    HorizontalMediaShelf(
-                        title = "Hindi Movies",
-                        accent = AmberGold,
-                        items = hindiMovies,
-                        onSeeAll = { onSelectFilter("Hindi") },
-                        onOpenMedia = onOpenMedia,
-                        onToggleBookmark = onToggleBookmark,
-                    )
-                }
-            }
-
-            if (animeItems.isNotEmpty()) {
-                item(key = "shelf_anime") {
-                    HorizontalMediaShelf(
-                        title = "Anime Zone",
-                        accent = RoseAnime,
-                        items = animeItems,
-                        onSeeAll = { onSelectFilter("Anime") },
-                        onOpenMedia = onOpenMedia,
-                        onToggleBookmark = onToggleBookmark,
-                    )
-                }
-            }
-
-            if (banglaMovies.isNotEmpty()) {
-                item(key = "shelf_bangla") {
-                    HorizontalMediaShelf(
-                        title = "Bangla Movies",
-                        accent = SkyBangla,
-                        items = banglaMovies,
-                        onSeeAll = { onSelectFilter("Bangla") },
-                        onOpenMedia = onOpenMedia,
-                        onToggleBookmark = onToggleBookmark,
-                    )
-                }
-            }
-
-            if (englishMovies.isNotEmpty()) {
-                item(key = "shelf_english") {
-                    HorizontalMediaShelf(
-                        title = "English Movies",
-                        accent = EmeraldLive,
-                        items = englishMovies,
-                        onSeeAll = { onSelectFilter("English") },
-                        onOpenMedia = onOpenMedia,
-                        onToggleBookmark = onToggleBookmark,
-                    )
-                }
-            }
-
-            if (seriesItems.isNotEmpty()) {
-                item(key = "shelf_series") {
-                    HorizontalMediaShelf(
-                        title = "Web Series & Shows",
-                        accent = CinemaCoral,
-                        items = seriesItems,
-                        onSeeAll = { onSelectFilter("Series") },
-                        onOpenMedia = onOpenMedia,
-                        onToggleBookmark = onToggleBookmark,
-                    )
                 }
             }
         }
 
-        // Latest From Your Sources Header
-        item(key = "latest_header") {
+        // 6. "Now playing" Header + Count (matches reference screenshot "1–30 of 866")
+        item(key = "now_playing_header") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp),
+                    .padding(horizontal = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = when (activeFilter) {
-                            "Top 10" -> "Top 10 Trending"
-                            "All" -> stringResource(R.string.section_latest_releases)
-                            else -> "$activeFilter Collection"
-                        },
-                        style = MaterialTheme.typography.titleLarge,
-                        color = TextPrimary,
-                    )
-                }
+                Text(
+                    text = if (activeFilter == "All" && trimmedQuery.isBlank()) {
+                        "Now playing"
+                    } else if (trimmedQuery.isNotBlank()) {
+                        "Results for \"$trimmedQuery\""
+                    } else {
+                        activeChipLabel
+                    },
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = TextPrimary,
+                )
                 if (filteredMedia.isNotEmpty()) {
                     Text(
-                        text = "${filteredMedia.size} items",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "1–${filteredMedia.size} of ${filteredMedia.size}",
+                        fontSize = 12.sp,
                         color = TextSecondary,
                     )
                 }
             }
         }
 
-        // Media Grid Rows or Friendly Empty State
-        if (pairRows.isEmpty()) {
+        // 7. 3-Column Compact Portrait Poster Grid (matches reference screenshot!)
+        if (gridRows3.isEmpty()) {
             item(key = "empty_catalog") {
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .border(1.dp, ObsidianOutline.copy(alpha = 0.6f), RoundedCornerShape(20.dp)),
+                        .padding(horizontal = 14.dp)
+                        .border(1.dp, ObsidianOutline.copy(alpha = 0.6f), RoundedCornerShape(18.dp)),
                     color = ObsidianSurfaceContainer,
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(18.dp),
                 ) {
                     Column(
                         modifier = Modifier.padding(22.dp),
@@ -708,25 +625,24 @@ fun HomeScreen(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxWidth(0.75f)
-                                .height(145.dp)
-                                .clip(RoundedCornerShape(16.dp)),
+                                .height(140.dp)
+                                .clip(RoundedCornerShape(14.dp)),
                         )
                         Text(
-                            text = if (mediaItems.isEmpty()) {
-                                stringResource(R.string.empty_catalog_title)
-                            } else {
-                                "No $activeFilter titles yet"
+                            text = when {
+                                baseItems.isEmpty() -> stringResource(R.string.empty_catalog_title)
+                                trimmedQuery.isNotBlank() -> "No matches for \"$trimmedQuery\""
+                                else -> "No $activeChipLabel titles yet"
                             },
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
                         )
                         Text(
-                            text = if (mediaItems.isEmpty()) {
-                                "Tap Refresh to load the latest movies, anime, and web series, or use Direct Play to stream any video URL or phone video right now."
-                            } else {
-                                "Tap Refresh to load more $activeFilter titles."
+                            text = when {
+                                trimmedQuery.isNotBlank() -> "Tap Search Online to scan all catalogs for this movie or anime."
+                                else -> "Tap Refresh to load the latest movies, anime, and series, or use Direct Play to stream any video URL."
                             },
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                             textAlign = TextAlign.Center,
                         )
@@ -735,30 +651,28 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Button(
-                                onClick = onSyncAll,
-                                enabled = !isSyncingAll,
+                                onClick = {
+                                    if (trimmedQuery.length >= 2) onSearchOnline(trimmedQuery) else onSyncAll()
+                                },
+                                enabled = !isSyncingAll && !isSearchingOnline,
                                 colors = ButtonDefaults.buttonColors(containerColor = CinemaCoral),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.testTag("empty_sync_button"),
                             ) {
-                                if (isSyncingAll) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                        color = TextPrimary,
-                                    )
-                                } else {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                }
+                                Icon(
+                                    imageVector = if (trimmedQuery.length >= 2) Icons.Rounded.Search else Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
                                 Spacer(Modifier.width(6.dp))
-                                Text(if (isSyncingAll) "Syncing…" else stringResource(R.string.action_sync_all))
+                                Text(if (trimmedQuery.length >= 2) "Search Online" else stringResource(R.string.action_sync_all))
                             }
                             OutlinedButton(
                                 onClick = onOpenPlayUrl,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.testTag("empty_direct_play_button"),
                             ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Direct Play")
                             }
@@ -767,24 +681,118 @@ fun HomeScreen(
                 }
             }
         } else {
-            items(pairRows, key = { row -> row.joinToString("_") { it.id } }) { pair ->
+            val shownRows = if (showExtraShelves) gridRows3.take(10) else gridRows3
+            items(shownRows, key = { row -> "grid3_" + row.joinToString("_") { it.id } }) { triplet ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        .padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
-                    pair.forEach { item ->
-                        MediaPosterCard(
+                    triplet.forEach { item ->
+                        CompactMovieGridCard(
                             item = item,
                             onClick = { onOpenMedia(item) },
-                            onToggleBookmark = { onToggleBookmark(item) },
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    if (pair.size == 1) {
+                    repeat(3 - triplet.size) {
                         Spacer(modifier = Modifier.weight(1f))
                     }
+                }
+            }
+        }
+
+        // 8. Curated Horizontal Shelves Below the Main 3-Column Grid
+        if (showExtraShelves) {
+            if (topTenItems.isNotEmpty()) {
+                item(key = "shelf_top10") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ShelfHeader(
+                            title = "Top 10 Trending",
+                            accent = CinemaCoral,
+                            actionLabel = "See All",
+                            onAction = { onSelectFilter("Top 10") },
+                        )
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            itemsIndexed(topTenItems, key = { _, it -> "top_${it.id}" }) { idx, item ->
+                                TopTenPosterCard(
+                                    rank = idx + 1,
+                                    item = item,
+                                    onClick = { onOpenMedia(item) },
+                                    onToggleBookmark = { onToggleBookmark(item) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (animeItems.isNotEmpty()) {
+                item(key = "shelf_anime") {
+                    HorizontalMediaShelf(
+                        title = "Anime Zone",
+                        accent = RoseAnime,
+                        items = animeItems.take(14),
+                        onSeeAll = { onSelectFilter("Anime") },
+                        onOpenMedia = onOpenMedia,
+                        onToggleBookmark = onToggleBookmark,
+                    )
+                }
+            }
+
+            if (banglaMovies.isNotEmpty()) {
+                item(key = "shelf_bangla") {
+                    HorizontalMediaShelf(
+                        title = "Bangla Movies",
+                        accent = SkyBangla,
+                        items = banglaMovies.take(14),
+                        onSeeAll = { onSelectFilter("Bangla") },
+                        onOpenMedia = onOpenMedia,
+                        onToggleBookmark = onToggleBookmark,
+                    )
+                }
+            }
+
+            if (hindiMovies.isNotEmpty()) {
+                item(key = "shelf_hindi") {
+                    HorizontalMediaShelf(
+                        title = "Bollywood & Hindi",
+                        accent = AmberGold,
+                        items = hindiMovies.take(14),
+                        onSeeAll = { onSelectFilter("Hindi") },
+                        onOpenMedia = onOpenMedia,
+                        onToggleBookmark = onToggleBookmark,
+                    )
+                }
+            }
+
+            if (englishMovies.isNotEmpty()) {
+                item(key = "shelf_english") {
+                    HorizontalMediaShelf(
+                        title = "Hollywood & English",
+                        accent = EmeraldLive,
+                        items = englishMovies.take(14),
+                        onSeeAll = { onSelectFilter("English") },
+                        onOpenMedia = onOpenMedia,
+                        onToggleBookmark = onToggleBookmark,
+                    )
+                }
+            }
+
+            if (seriesItems.isNotEmpty()) {
+                item(key = "shelf_series") {
+                    HorizontalMediaShelf(
+                        title = "Web Series & Shows",
+                        accent = CinemaCoral,
+                        items = seriesItems.take(14),
+                        onSeeAll = { onSelectFilter("Series") },
+                        onOpenMedia = onOpenMedia,
+                        onToggleBookmark = onToggleBookmark,
+                    )
                 }
             }
         }
@@ -801,7 +809,7 @@ private fun ShelfHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp),
+            .padding(horizontal = 14.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -812,13 +820,14 @@ private fun ShelfHeader(
             Box(
                 modifier = Modifier
                     .width(4.dp)
-                    .height(18.dp)
+                    .height(17.dp)
                     .clip(RoundedCornerShape(2.dp))
                     .background(accent),
             )
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleLarge,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
                 color = TextPrimary,
             )
         }
@@ -845,34 +854,17 @@ private fun HorizontalMediaShelf(
             onAction = onSeeAll,
         )
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(items, key = { "${title}_${it.id}" }) { item ->
                 MediaPosterCard(
                     item = item,
                     onClick = { onOpenMedia(item) },
                     onToggleBookmark = { onToggleBookmark(item) },
-                    modifier = Modifier.width(142.dp),
+                    modifier = Modifier.width(136.dp),
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun HeroBadge(text: String, color: Color) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(color.copy(alpha = 0.2f))
-            .border(0.8.dp, color.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
-            .padding(horizontal = 7.dp, vertical = 2.dp),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = color,
-        )
     }
 }

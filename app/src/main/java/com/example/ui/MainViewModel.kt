@@ -134,6 +134,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (items.isEmpty()) return emptyList()
         val grouped = LinkedHashMap<String, MediaItemEntity>()
         items.forEach { item ->
+            if (SourceSyncEngine.isPlatformLogoTitle(item.title)) return@forEach
             val key = SourceSyncEngine.normalizeTitleKey(item.title)
             val existing = grouped[key]
             if (existing == null) {
@@ -459,7 +460,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val href = UrlSecurity.normalizeAndValidateHttpUrl(obj.optString("url")) ?: continue
                     if (UrlSecurity.isJunkCatalogLink(href) || UrlSecurity.isAdOrPopupUrl(href)) continue
                     val title = SourceSyncEngine.cleanTitle(obj.optString("title"))
-                    if (title.length < 3) continue
+                    if (title.length < 3 || SourceSyncEngine.isPlatformLogoTitle(title)) continue
                     val poster = UrlSecurity.normalizeAndValidateHttpUrl(obj.optString("poster")).orEmpty()
                     parsed.add(
                         SourceSyncEngine.classifyItem(

@@ -43,14 +43,20 @@ private const val INLINE_STREAM_SNIFF_JS = """
     if (!document.getElementById(styleId)) {
       var st = document.createElement('style');
       st.id = styleId;
-      st.textContent = 'header, nav, footer, .site-header, .navbar, .topbar, .marquee, .carousel, .owl-carousel, .slider, .banner, .telegram, .tg-btn, .ads, .ad-box, .popunder, .sidebar, #comments, .comments-area { display:none !important; height:0 !important; visibility:hidden !important; } body, html { background:#000 !important; margin:0 !important; padding:0 !important; overflow:auto !important; }';
+      st.textContent = 'header, nav, footer, .site-header, .header, .navbar, .topbar, .marquee, .carousel, .owl-carousel, .slider, .banner, .telegram, .tg-btn, .ads, .ad-box, .popunder, .sidebar, #comments, .comments-area, .search-bar, .search-box, .movie-grid, .related, .recommended, .breadcrumb, .share-buttons { display:none !important; height:0 !important; visibility:hidden !important; } body, html { background:#000 !important; margin:0 !important; padding:0 !important; overflow:auto !important; }';
       (document.head || document.documentElement).appendChild(st);
     }
     var urls = [];
     var videos = document.querySelectorAll('video');
     for (var i = 0; i < videos.length; i++) {
       var v = videos[i];
-      v.scrollIntoView({behavior:'auto', block:'center'});
+      v.style.position = 'fixed';
+      v.style.top = '0';
+      v.style.left = '0';
+      v.style.width = '100vw';
+      v.style.height = '100vh';
+      v.style.zIndex = '99999';
+      v.style.background = '#000';
       var s = v.currentSrc || v.src || '';
       if (s && s.startsWith('http')) urls.push(s);
       var srcs = v.querySelectorAll('source[src]');
@@ -62,7 +68,9 @@ private const val INLINE_STREAM_SNIFF_JS = """
       var iframes = document.querySelectorAll('iframe');
       for (var k = 0; k < iframes.length; k++) {
         var f = iframes[k];
-        if (f.src && /embed|player|stream|vid|play/i.test(f.src) && !/youtube|youtu\.be|facebook|twitter|recaptcha/i.test(f.src)) {
+        var fs = f.src || f.getAttribute('data-src') || '';
+        if (fs && /embed|player|stream|vid|play|watch|cloud|wish|moon|dood|hub|fsl/i.test(fs) && !/youtube|youtu\.be|facebook|twitter|recaptcha/i.test(fs)) {
+          if (!f.src && fs.startsWith('http')) f.src = fs;
           f.style.position = 'fixed';
           f.style.top = '0';
           f.style.left = '0';
@@ -264,42 +272,47 @@ fun InlineLockedWebPlayer(
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
                             if (isDisposed.value) return
-                            try {
-                                view?.evaluateJavascript(INLINE_STREAM_SNIFF_JS) { rawJson ->
-                                    if (isDisposed.value || rawJson.isNullOrBlank()) return@evaluateJavascript
-                                    try {
-                                        val unquoted = org.json.JSONTokener(rawJson).nextValue() as? String ?: return@evaluateJavascript
-                                        val arr = org.json.JSONArray(unquoted)
-                                        val origin = UrlSecurity.extractOrigin(url ?: embedUrl)
-                                        for (i in 0 until arr.length()) {
-                                            val candidate = UrlSecurity.normalizeAndValidateHttpUrl(arr.optString(i)) ?: continue
-                                            if (UrlSecurity.isDirectVideoStreamUrl(candidate)) {
-                                                val badge = UrlSecurity.detectStreamBadge(candidate)
-                                                post {
-                                                    if (!isDisposed.value) {
-                                                        currentOnCaptured(
-                                                            ResolvedStream(
-                                                                label = "Inline HD • $badge",
-                                                                serverName = "Auto Server ($badge)",
-                                                                url = candidate,
-                                                                formatBadge = badge,
-                                                                qualityScore = 82,
-                                                                referer = origin,
-                                                                isDirectMedia = true,
-                                                                isHealthy = true,
-                                                            ),
-                                                        )
+                            fun runSniff() {
+                                if (isDisposed.value) return
+                                try {
+                                    view?.evaluateJavascript(INLINE_STREAM_SNIFF_JS) { rawJson ->
+                                        if (isDisposed.value || rawJson.isNullOrBlank()) return@evaluateJavascript
+                                        try {
+                                            val unquoted = org.json.JSONTokener(rawJson).nextValue() as? String ?: return@evaluateJavascript
+                                            val arr = org.json.JSONArray(unquoted)
+                                            val origin = UrlSecurity.extractOrigin(url ?: embedUrl)
+                                            for (i in 0 until arr.length()) {
+                                                val candidate = UrlSecurity.normalizeAndValidateHttpUrl(arr.optString(i)) ?: continue
+                                                if (UrlSecurity.isDirectVideoStreamUrl(candidate)) {
+                                                    val badge = UrlSecurity.detectStreamBadge(candidate)
+                                                    post {
+                                                        if (!isDisposed.value) {
+                                                            currentOnCaptured(
+                                                                ResolvedStream(
+                                                                    label = "Inline HD • $badge",
+                                                                    serverName = "Auto Server ($badge)",
+                                                                    url = candidate,
+                                                                    formatBadge = badge,
+                                                                    qualityScore = 82,
+                                                                    referer = origin,
+                                                                    isDirectMedia = true,
+                                                                    isHealthy = true,
+                                                                ),
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
+                                        } catch (_: Throwable) {
+                                            // Ignore non-JSON evaluation responses
                                         }
-                                    } catch (_: Throwable) {
-                                        // Ignore non-JSON evaluation responses
                                     }
+                                } catch (_: Throwable) {
+                                    // Ignore during teardown
                                 }
-                            } catch (_: Throwable) {
-                                // Ignore during teardown
                             }
+                            runSniff()
+                            view?.postDelayed({ runSniff() }, 1800L)
                         }
 
                         override fun onRenderProcessGone(

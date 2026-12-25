@@ -89,6 +89,12 @@ interface MediaItemDao {
 
     @Query("DELETE FROM media_items WHERE sourceId = :sourceId AND isBookmarked = 0")
     suspend fun deleteUnbookmarkedForSource(sourceId: String)
+
+    @Query("SELECT * FROM media_items")
+    suspend fun getAllSnapshot(): List<MediaItemEntity>
+
+    @Query("DELETE FROM media_items WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
 }
 
 @Dao
