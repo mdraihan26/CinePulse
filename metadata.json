@@ -1,0 +1,6 @@
+{
+  "name": "CinePulse",
+  "description": "Multi-source movie and anime streaming hub for Hindi, English, and Bangla content with auto-syncing sources, ad-shielded in-app web streaming, and a built-in HD ExoPlayer cinema player.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
