@@ -74,11 +74,19 @@ fun AnimeScreen(
     var activeFilter by remember { mutableStateOf("All") }
 
     val animeAll = remember(mediaItems) {
-        mediaItems.filter {
-            it.category.equals("Anime", true) ||
-                it.title.contains("Anime", true) ||
-                it.sourceId == "animedekho"
-        }
+        mediaItems
+            .filter {
+                !com.example.data.SourceSyncEngine.isPlatformLogoTitle(it.title) && (
+                    it.sourceId == "animedekho" ||
+                        it.category.equals("Anime", true) ||
+                        it.title.contains("Anime", true)
+                    )
+            }
+            .sortedWith(
+                compareByDescending<MediaItemEntity> { it.sourceId == "animedekho" }
+                    .thenByDescending { it.posterUrl.isNotBlank() }
+                    .thenByDescending { it.discoveredAt },
+            )
     }
 
     val filtered = remember(animeAll, activeFilter) {
@@ -91,7 +99,7 @@ fun AnimeScreen(
         }
     }
 
-    val pairRows = remember(filtered) { filtered.chunked(2) }
+    val gridRows3 = remember(filtered) { filtered.chunked(3) }
 
     LazyColumn(
         modifier = Modifier
@@ -102,13 +110,13 @@ fun AnimeScreen(
             top = contentPadding.calculateTopPadding(),
             bottom = contentPadding.calculateBottomPadding() + 28.dp,
         ),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item(key = "anime_hero") {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(210.dp),
+                    .height(176.dp),
             ) {
                 val preview = if (LocalInspectionMode.current) {
                     painterResource(R.drawable.img_anime_accent_1798180700234)
@@ -137,7 +145,7 @@ fun AnimeScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Row(
@@ -150,7 +158,7 @@ fun AnimeScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = RoseAnime)
-                            Text("Anime Zone", style = MaterialTheme.typography.headlineLarge, color = TextPrimary)
+                            Text("Anime Zone", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold, color = TextPrimary)
                         }
                         IconButton(
                             onClick = onRefreshAnime,
@@ -159,24 +167,24 @@ fun AnimeScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(38.dp)
+                                    .size(36.dp)
                                     .clip(CircleShape)
-                                    .background(RoseAnime.copy(alpha = 0.85f)),
+                                    .background(RoseAnime.copy(alpha = 0.9f)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (isSyncing) {
                                     CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
+                                        modifier = Modifier.size(16.dp),
                                         strokeWidth = 2.dp,
                                         color = ObsidianBg,
                                     )
                                 } else {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh anime", tint = ObsidianBg, modifier = Modifier.size(20.dp))
+                                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh anime", tint = ObsidianBg, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
                             text = if (animeAll.isEmpty()) "Loading latest anime series & movies…" else "${animeAll.size} anime titles ready",
                             style = MaterialTheme.typography.titleMedium,
@@ -184,7 +192,7 @@ fun AnimeScreen(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "Hindi Dub, English Dub & Subbed • Auto Best Server",
+                            text = "Hindi Dub, English Dub & Subbed • Direct Play",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
@@ -195,7 +203,7 @@ fun AnimeScreen(
 
         item(key = "anime_filters") {
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 20.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(ANIME_FILTERS) { filter ->
@@ -216,20 +224,20 @@ fun AnimeScreen(
                             borderColor = ObsidianOutline,
                             selectedBorderColor = RoseAnime,
                         ),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(16.dp),
                     )
                 }
             }
         }
 
-        if (pairRows.isEmpty()) {
+        if (gridRows3.isEmpty()) {
             item(key = "anime_empty") {
                 Surface(
                     color = ObsidianSurfaceContainer,
                     shape = RoundedCornerShape(20.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
+                        .padding(horizontal = 14.dp)
                         .border(1.dp, ObsidianOutline.copy(alpha = 0.6f), RoundedCornerShape(20.dp)),
                 ) {
                     Column(
@@ -267,22 +275,21 @@ fun AnimeScreen(
                 }
             }
         } else {
-            items(pairRows, key = { row -> row.joinToString("_") { "an_${it.id}" } }) { pair ->
+            items(gridRows3, key = { row -> row.joinToString("_") { "an_${it.id}" } }) { triplet ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        .padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
-                    pair.forEach { item ->
-                        MediaPosterCard(
+                    triplet.forEach { item ->
+                        com.example.ui.components.CompactMovieGridCard(
                             item = item,
                             onClick = { onOpenMedia(item) },
-                            onToggleBookmark = { onToggleBookmark(item) },
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    repeat(3 - triplet.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }

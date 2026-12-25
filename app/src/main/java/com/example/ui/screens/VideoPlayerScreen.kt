@@ -193,12 +193,27 @@ fun VideoPlayerScreen(
     var isBrightnessHud by remember { mutableStateOf(false) }
     var horizontalSeekPreview by remember { mutableStateOf<String?>(null) }
 
+    val activeCookies = servers.getOrNull(activeServerIndex)?.cookies.orEmpty()
     // Build ExoPlayer supporting BOTH network HLS/DASH/MP4 streams AND local content:// phone videos
-    val exoPlayer = remember(activeStreamUrl, activeReferer, userAgent) {
+    val exoPlayer = remember(activeStreamUrl, activeReferer, activeCookies, userAgent) {
         val headers = mutableMapOf<String, String>()
         if (activeReferer.isNotBlank()) {
-            headers["Referer"] = activeReferer
+            headers["Referer"] = if (activeReferer.endsWith("/")) activeReferer else "$activeReferer/"
             headers["Origin"] = activeReferer.trimEnd('/')
+        }
+        val resolvedCookies = activeCookies.ifBlank {
+            try {
+                val cm = android.webkit.CookieManager.getInstance()
+                listOf(
+                    cm.getCookie(activeStreamUrl).orEmpty(),
+                    if (activeReferer.isNotBlank()) cm.getCookie(activeReferer).orEmpty() else "",
+                ).filter { it.isNotBlank() }.distinct().joinToString("; ")
+            } catch (_: Throwable) {
+                ""
+            }
+        }
+        if (resolvedCookies.isNotBlank()) {
+            headers["Cookie"] = resolvedCookies
         }
         val httpFactory = OkHttpDataSource.Factory(SourceSyncEngine.sharedHttpClient)
             .setUserAgent(userAgent.ifBlank { SourceSyncEngine.MOBILE_USER_AGENT })

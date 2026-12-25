@@ -188,8 +188,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(tab: MainTab) {
         _selectedTab.value = tab
-        // If user opens Anime tab and no anime titles are indexed yet, trigger a quiet refresh
-        if (tab == MainTab.ANIME && mediaItems.value.none { it.category == "Anime" }) {
+        // Always refresh from the anime catalog if no titles from it are indexed yet
+        if (tab == MainTab.ANIME && mediaItems.value.none { it.sourceId == "animedekho" }) {
             refreshAnimeCatalog()
         }
     }
@@ -425,6 +425,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (newCount > 0) "Added $newCount new movies & anime"
                     else "Catalog refreshed — updating latest titles…",
                 )
+            } else if (!DeviceEnv.isEmulator()) {
+                // On real phones, quietly index Anime catalog in the background if it returned 0 items
+                needsIndex.firstOrNull { it.id == "animedekho" }?.let { animeSrc ->
+                    enqueueSilentIndex(animeSrc.id, animeSrc.url, animeSrc.name)
+                }
             }
         }
     }

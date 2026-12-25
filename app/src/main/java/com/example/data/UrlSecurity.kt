@@ -247,7 +247,7 @@ object UrlSecurity {
     }
 
     private val PLAYER_EMBED_HINTS = listOf(
-        "embed", "player", "stream", "vid", "play", "watch", "hls", "jw", "m3u8",
+        "embed", "player", "stream", "vid", "play", "hls", "jw", "m3u8",
         "filemoon", "streamtape", "dood", "voe", "mixdrop", "mp4upload", "vidsrc",
         "vidplay", "megacloud", "rapid-cloud", "ok.ru", "sibnet", "abyss", "luluvid",
         "streamwish", "strwish", "sfastwish", "vidhide", "embedwish", "wishfast", "awish",
@@ -257,8 +257,19 @@ object UrlSecurity {
         "as-cdn", "zephyrflick", "short.icu", "rubystm", "smoothpre", "vidmoly",
         "uqload", "vidspeed", "embedrise", "cloudemb", "myvidplay", "playnixes",
         "streamhg", "hglink", "rpmplay", "vidnest", "vidlink", "embedsu", "2embed",
-        "autoembed", "multiembed", "smashystream", "megaplay", "kwik", "hdplay4u",
+        "autoembed", "multiembed", "smashystream", "megaplay", "kwik", "trembed",
+        "dooplay", "short.ink", "emturbovid", "vidguard", "listeamed", "alions",
     )
+
+    private val CATALOG_WEBSITE_HOSTS = listOf(
+        "hdplay4u.", "4khdhub.", "hdhub4u.", "animedekho.", "india4movies.",
+        "novahd.", "movielinkbd.", "moviebox01.",
+    )
+
+    fun isCatalogWebsiteHost(url: String): Boolean {
+        val host = extractHost(url).lowercase(Locale.ROOT)
+        return CATALOG_WEBSITE_HOSTS.any { host.contains(it) }
+    }
 
     fun isTrailerOrSocialEmbedUrl(url: String): Boolean {
         val lower = url.lowercase(Locale.ROOT)
@@ -283,8 +294,8 @@ object UrlSecurity {
     )
 
     private val REAL_EMBED_PATH_HINTS = listOf(
-        "/embed", "/player", "/watch", "/stream", "/video", "/e/", "/v/", "/d/",
-        "m3u8", "hls", "jwplayer", "videojs", "plyr", "vid", "play",
+        "/embed", "/player", "/stream", "/video", "/e/", "/v/", "/d/",
+        "m3u8", "hls", "jwplayer", "videojs", "plyr", "trembed", "trid=",
     )
 
     /**
@@ -307,17 +318,21 @@ object UrlSecurity {
         val uri = try { Uri.parse(lower) } catch (_: Exception) { return false }
         val path = uri.path.orEmpty().trimEnd('/')
         val host = uri.host.orEmpty()
-        // Never treat a bare website homepage (like https://new19.hdhub4u.cl/) as a video player!
+        // Never treat a bare website homepage as a video player
         if (path.isBlank() && uri.query.isNullOrBlank()) return false
         // Reject OTT category/platform browse paths
         if (path.startsWith("/ott/") || path.startsWith("/platform/") || path.startsWith("/category/") || path.startsWith("/tag/")) {
             return false
         }
+        val matchesPathHint = REAL_EMBED_PATH_HINTS.any { path.contains(it) || lower.contains("?$it") || lower.contains("&$it") }
+        // Never accept a catalog website's normal movie/home page as an embed player unless it explicitly uses /embed or /player or trembed
+        if (isCatalogWebsiteHost(url)) {
+            return matchesPathHint
+        }
         // Known external streaming/player hosts always pass
         val matchesKnownHost = PLAYER_EMBED_HINTS.any { host.contains(it) }
         if (matchesKnownHost) return true
         // For same-origin or unknown hosts, require an explicit video/embed/player path hint
-        val matchesPathHint = REAL_EMBED_PATH_HINTS.any { path.contains(it) || lower.contains("?$it") }
         if (pageOrigin.isNotBlank() && extractOrigin(url).equals(pageOrigin, ignoreCase = true)) {
             return matchesPathHint
         }

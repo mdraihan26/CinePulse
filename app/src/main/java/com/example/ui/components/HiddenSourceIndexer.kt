@@ -36,8 +36,10 @@ private const val SILENT_HARVEST_JS = """
     var seen = {};
     var cardSelectors = [
       '.listupd article', '.bsx', '.bs', '.film-poster', '.anime-card',
-      '.TPost', '.TPostMv', 'article', '.movie-item', '.ml-item',
-      '.flw-item', '.post', '.item', '.thumb', '.figure', '.poster',
+      '.series-card', '.episode-card', '.TPost', '.TPostMv', 'article',
+      '.movie-item', '.ml-item', '.flw-item', '.post', '.item', '.thumb',
+      '.figure', '.poster', 'a[href*="/series/"]:has(img)',
+      'a[href*="/epi/"]:has(img)', 'a[href*="/anime/"]:has(img)',
       'a[href]:has(img)'
     ];
     function bestPoster(el, anchor) {
@@ -252,7 +254,7 @@ fun HiddenSourceIndexer(
                                             finishOnce()
                                         }
                                     }
-                                }, 1800L)
+                                }, 2600L)
                             }
                         }
 

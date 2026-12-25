@@ -19,6 +19,7 @@ data class ResolvedStream(
     val formatBadge: String,
     val qualityScore: Int = 0,
     val referer: String,
+    val cookies: String = "",
     val isDirectMedia: Boolean,
     val latencyMs: Long = -1L,
     val isHealthy: Boolean = true,
@@ -52,6 +53,7 @@ data class ResolvedMediaDetails(
     val episodes: List<ResolvedEpisode> = emptyList(),
     val bestAutoStream: ResolvedStream? = null,
     val requiresInlinePlayer: Boolean = false,
+    val sniffQueueUrls: List<String> = emptyList(),
 )
 
 /**
@@ -151,6 +153,15 @@ object DirectStreamResolver {
 
         val bestAuto = rankedDirect.firstOrNull { it.isHealthy } ?: rankedDirect.firstOrNull()
 
+        val sniffQueue = buildList {
+            results.forEach { res ->
+                res.embedPlayers.forEach { add(it.url) }
+            }
+            uniqueUrls.forEach { url ->
+                if (UrlSecurity.isRealMovieDetailUrl(url)) add(url)
+            }
+        }.distinct().take(5)
+
         ResolvedMediaDetails(
             pageUrl = uniqueUrls.first(),
             synopsis = bestSynopsis,
@@ -167,6 +178,7 @@ object DirectStreamResolver {
             episodes = mergedEpisodes.values.toList(),
             bestAutoStream = bestAuto,
             requiresInlinePlayer = bestAuto == null,
+            sniffQueueUrls = sniffQueue,
         )
     }
 
@@ -215,6 +227,10 @@ object DirectStreamResolver {
         if (discoveredUrls.isEmpty()) return@withContext initial
         val combined = (pageUrls + discoveredUrls).distinct().take(4)
         val merged = resolveAcrossSources(combined, title)
+        val mergedSniffQueue = (merged.sniffQueueUrls + initial.sniffQueueUrls + discoveredUrls + pageUrls)
+            .filter { UrlSecurity.isSafeHttpUrl(it) && !UrlSecurity.isAdOrPopupUrl(it) && !UrlSecurity.isTrailerOrSocialEmbedUrl(it) }
+            .distinct()
+            .take(5)
         merged.copy(
             synopsis = merged.synopsis.ifBlank { initial.synopsis },
             posterUrl = merged.posterUrl.ifBlank { initial.posterUrl },
@@ -226,6 +242,7 @@ object DirectStreamResolver {
             releaseDate = merged.releaseDate.ifBlank { initial.releaseDate },
             cast = merged.cast.ifEmpty { initial.cast },
             episodes = merged.episodes.ifEmpty { initial.episodes },
+            sniffQueueUrls = mergedSniffQueue,
         )
     }
 
@@ -264,8 +281,9 @@ object DirectStreamResolver {
             if (html.isNullOrBlank()) {
                 return@withContext ResolvedMediaDetails(
                     pageUrl = safePage,
-                    synopsis = if (fallbackTitle.isNotBlank()) "Tap Play to start $fallbackTitle using Auto Server inside CinePulse." else "",
+                    synopsis = if (fallbackTitle.isNotBlank()) "Watch $fallbackTitle directly inside CinePulse." else "",
                     requiresInlinePlayer = true,
+                    sniffQueueUrls = listOfNotNull(safePage.takeIf { UrlSecurity.isRealMovieDetailUrl(it) }),
                 )
             }
 
@@ -275,8 +293,9 @@ object DirectStreamResolver {
             ) {
                 return@withContext ResolvedMediaDetails(
                     pageUrl = safePage,
-                    synopsis = "This source uses quick verification. Tap Play or select Inline Server to watch directly inside CinePulse.",
+                    synopsis = if (fallbackTitle.isNotBlank()) "Watch $fallbackTitle directly inside CinePulse." else "",
                     requiresInlinePlayer = true,
+                    sniffQueueUrls = listOfNotNull(safePage.takeIf { UrlSecurity.isRealMovieDetailUrl(it) }),
                 )
             }
 
@@ -439,6 +458,35 @@ object DirectStreamResolver {
                 )
             }
 
+            // 3.5 AnimeDekho / WordPress Episode List (.episodelist, .eplister, .episodes, .bixbox .ep)
+            doc.select(".episodelist a[href], .eplister a[href], .episodes a[href], .season-episodes a[href], .listing-ep a[href]").forEach { epEl ->
+                if (episodeList.size >= 50) return@forEach
+                val epUrl = resolveAbsUrl(epEl.attr("abs:href").ifBlank { epEl.attr("href") }, safePage) ?: return@forEach
+                if (UrlSecurity.isAdOrPopupUrl(epUrl) || UrlSecurity.isJunkCatalogLink(epUrl)) return@forEach
+                val epLabel = epEl.selectFirst(".ep-title, .numerando, .ep-num, .title, span")?.text()
+                    ?.ifBlank { epEl.text() }
+                    ?: epEl.text()
+                val cleanEp = epLabel.replace(Regex("\\s+"), " ").trim().take(48)
+                if (cleanEp.length < 2) return@forEach
+                val thumb = epEl.selectFirst("img")?.let { img ->
+                    resolveAbsUrl(
+                        img.attr("data-src").ifBlank { img.attr("data-lazy-src") }.ifBlank { img.attr("src") },
+                        safePage,
+                    )
+                }.orEmpty()
+                val seasonMatch = Regex("(?i)(?:season\\s*(\\d+)|s(\\d+))").find(cleanEp)
+                val sNum = seasonMatch?.groupValues?.getOrNull(1)?.ifBlank { seasonMatch.groupValues.getOrNull(2).orEmpty() }
+                episodeList.putIfAbsent(
+                    epUrl,
+                    ResolvedEpisode(
+                        label = cleanEp,
+                        pageUrl = epUrl,
+                        thumbnailUrl = thumb,
+                        seasonLabel = if (!sNum.isNullOrBlank()) "Season $sNum" else "Season 1",
+                    ),
+                )
+            }
+
             // 4. Episode / Part / Quality / Server links (also follow up to 2 hops on cloud wrappers!)
             val epRegex = Regex("(?i)(episode|ep\\s*\\d+|s\\d+\\s*e\\d+|part\\s*\\d+|season\\s*\\d+|480p|720p|1080p|4k|watch now|play now|server\\s*\\d+)")
             val externalServerHints = listOf(
@@ -589,10 +637,17 @@ object DirectStreamResolver {
                 ?: probedDirect.firstOrNull()
 
             val cleanTitle = SourceSyncEngine.displayTitle(fallbackTitle)
+            val sniffQueue = buildList {
+                embedList.keys.forEach { add(it) }
+                iframeCandidates.forEach { add(it) }
+                serverHopCandidates.take(2).forEach { add(it) }
+                if (UrlSecurity.isRealMovieDetailUrl(safePage)) add(safePage)
+            }.distinct().take(5)
+
             ResolvedMediaDetails(
                 pageUrl = safePage,
                 synopsis = synopsis.ifBlank {
-                    if (cleanTitle.isNotBlank()) "Stream $cleanTitle in HD inside CinePulse. Auto Server automatically picks the fastest working mirror." else ""
+                    if (cleanTitle.isNotBlank()) "Watch $cleanTitle directly inside CinePulse." else ""
                 },
                 posterUrl = posterUrl,
                 rating = rating,
@@ -607,6 +662,7 @@ object DirectStreamResolver {
                 episodes = episodeList.values.toList(),
                 bestAutoStream = bestAuto,
                 requiresInlinePlayer = bestAuto == null,
+                sniffQueueUrls = sniffQueue,
             )
         }
 

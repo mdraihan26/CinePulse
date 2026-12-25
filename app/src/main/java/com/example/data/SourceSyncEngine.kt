@@ -58,6 +58,12 @@ object SourceSyncEngine {
                 add(rootOrigin to MOBILE_USER_AGENT)
                 add(rootOrigin to DESKTOP_USER_AGENT)
             }
+            if (source.id == "animedekho" || source.category.contains("Anime", true)) {
+                val base = rootOrigin.trimEnd('/')
+                add("$base/series/" to DESKTOP_USER_AGENT)
+                add("$base/movies/" to DESKTOP_USER_AGENT)
+                add("$base/category/anime/" to DESKTOP_USER_AGENT)
+            }
         }
 
         var sawChallenge = false
@@ -271,6 +277,8 @@ object SourceSyncEngine {
             ".film_list-wrap .flw-item",
             ".film-poster",
             ".anime-card",
+            ".series-card",
+            ".episode-card",
             ".TPost",
             ".TPostMv",
             "article",
@@ -285,6 +293,9 @@ object SourceSyncEngine {
             ".cards .card",
             ".recent-posts li",
             "ul.recent li",
+            "a[href*='/series/']:has(img)",
+            "a[href*='/epi/']:has(img)",
+            "a[href*='/anime/']:has(img)",
         )
 
         for (selector in cardSelectors) {
